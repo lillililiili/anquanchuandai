@@ -78,6 +78,77 @@ class FudaPushCaptureTest {
         current.state.getJSONArray("events").getJSONObject(0).put("status", "已核验");
         store.save("guardian", revision, current.state, null); assertEquals(1, bodies().size());
     }
+    JSONObject mappedAlarmEvent(String id) {
+        return object("id",id,"deviceId","b","source","device","protocol","direct-belt",
+                "rawAlarmType","6","sourceKey","b:belt:alarm:6:"+clock.instant(),
+                "createdAt",clock.instant().toString(),"title","安全带告警（6）","type","设备通信");
+    }
+    @Test void configuredBeltAlarmKeepsUnknownEvenWhenJournalOmitsItsFeatureMarker() {
+        WearableBusinessStore.Snapshot current=store.read("guardian");
+        JSONObject event=mappedAlarmEvent("configured-alarm");
+        event.put("title","安全带防双解告警（6）");event.put("alarmFeature","doubleRelease");
+        current.state.getJSONArray("events").add(event);
+        store.save("guardian",current.revision,current.state,null);
+        String evidence=jdbc.queryForObject("SELECT body FROM fuda_alarm_journal",String.class);
+        JSONObject row=JSONObject.parseObject(evidence);
+        assertFalse(row.getJSONObject("rawEvent").containsKey("alarmFeature"),"existing journal allowlist is unchanged");
+        JSONObject pushed=bodies().get(0).getJSONObject("data");
+        assertEquals("UNKNOWN",pushed.getString("alarmType"));
+        assertEquals("6",pushed.getString("rawAlarmType"));
+        assertNull(pushed.get("rawAlarmName"));
+        assertEquals(FudaMapping.alarm(query.getSourcePlatform(),row),pushed);
+        assertEquals("configured-alarm",pushed.getString("eventId"));
+        assertEquals(evidence,jdbc.queryForObject("SELECT body FROM fuda_alarm_journal",String.class));
+    }
+    @Test void newMappedAlarmPushMatchesQueryProjectionWithoutRewritingEvidenceOrRepushingDisposition() {
+        WearableBusinessStore.Snapshot current=store.read("guardian");
+        current.state.getJSONArray("events").add(mappedAlarmEvent("mapped-alarm"));
+        long revision=store.save("guardian",current.revision,current.state,null);
+        List<String> journalBefore=jdbc.query("SELECT body FROM fuda_alarm_journal ORDER BY export_sequence",(rs,n)->rs.getString(1));
+        assertEquals(1,journalBefore.size());assertEquals(1,bodies().size());
+        JSONObject row=JSONObject.parseObject(journalBefore.get(0));
+        JSONObject pushed=bodies().get(0).getJSONObject("data");
+        assertEquals("IMMOBILITY",pushed.getString("alarmType"));assertEquals("6",pushed.getString("rawAlarmType"));
+        assertEquals("mapped-alarm",pushed.getString("eventId"));
+        assertEquals(FudaMapping.alarm(query.getSourcePlatform(),row),pushed,"query and new push use the same mapping");
+        String queued=jdbc.queryForObject("SELECT body FROM fuda_push_outbox",String.class);
+
+        current.state.getJSONArray("events").getJSONObject(0).put("status","已核验");
+        store.save("guardian",revision,current.state,null);
+        assertEquals(1,bodies().size());
+        assertEquals(queued,jdbc.queryForObject("SELECT body FROM fuda_push_outbox",String.class));
+        assertEquals(journalBefore,jdbc.query("SELECT body FROM fuda_alarm_journal ORDER BY export_sequence",(rs,n)->rs.getString(1)));
+    }
+    @Test void oldQueuedUnknownAlarmBodyRemainsFrozenWhenNewMappingIsAvailable() {
+        // Model an alarm persisted before the mapping upgrade, with an already queued legacy payload.
+        properties.setEnabled(false);
+        WearableBusinessStore.Snapshot current=store.read("guardian");
+        current.state.getJSONArray("events").add(mappedAlarmEvent("legacy-queued-alarm"));
+        store.save("guardian",current.revision,current.state,null);
+        String journalBefore=jdbc.queryForObject("SELECT body FROM fuda_alarm_journal",String.class);
+        JSONObject row=JSONObject.parseObject(journalBefore);
+        JSONObject legacyData=FudaMapping.alarm(query.getSourcePlatform(),row);
+        assertEquals("IMMOBILITY",legacyData.getString("alarmType"));
+        legacyData.put("alarmType","UNKNOWN");legacyData.put("alarmContent","设备报警（原始码：6）");legacyData.put("rawAlarmName",null);
+        String queueId="FP-"+FudaPushOutbox.hash(properties.getDestinationId()+"\nALARM\nlegacy-queued-alarm");
+        JSONObject legacy=object("schemaVersion","1.0","eventId",queueId,"eventType","ALARM","trigger","ALARM",
+                "occurredAt",FudaMapping.time(row.get("occurredAt")),"createdAt",FudaMapping.now(clock),"data",legacyData);
+        org.springframework.transaction.support.TransactionTemplate tx=new org.springframework.transaction.support.TransactionTemplate(
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
+        tx.execute(s->{outbox.enqueue(properties.getDestinationId(),"ledger-b","SAFETY_BELT","b",legacy,clock.millis());return null;});
+        String frozen=jdbc.queryForObject("SELECT body FROM fuda_push_outbox",String.class);
+        properties.setEnabled(true);
+
+        // Even if capture sees the same event again, deduplication must retain the exact old payload.
+        tx.execute(s->{capture.saved(current.state,Collections.emptyMap(),Collections.emptySet(),false);return null;});
+        assertEquals(1,bodies().size());assertEquals(frozen,jdbc.queryForObject("SELECT body FROM fuda_push_outbox",String.class));
+        FudaPushOutbox restarted=new FudaPushOutbox(jdbc);
+        FudaPushOutbox.Delivery delivery=restarted.claim(properties.getDestinationId(),clock.millis(),30000);
+        assertNotNull(delivery);assertEquals(queueId,delivery.eventId);assertEquals(frozen,delivery.body);
+        assertEquals("UNKNOWN",JSONObject.parseObject(delivery.body).getJSONObject("data").getString("alarmType"));
+        assertEquals("IMMOBILITY",FudaMapping.alarm(query.getSourcePlatform(),JSONObject.parseObject(journalBefore)).getString("alarmType"));
+        assertEquals(journalBefore,jdbc.queryForObject("SELECT body FROM fuda_alarm_journal",String.class));
+    }
     @Test void onlineOfflineChangesAreDurableAndDoNotRepeatOnUnrelatedEdits() {
         WearableBusinessStore.Snapshot current = store.read("guardian");
         JSONObject h = current.state.getJSONArray("devices").getJSONObject(0); h.put("online", true); h.put("lastSeenAt", clock.instant().toString());

@@ -31,20 +31,24 @@ wear=obj({'status':enum('UNKNOWN','NOT_WORN','WORN','UNSUPPORTED'),**observed},d
 hook=obj({'status':enum('UNKNOWN','ATTACHED','DETACHED','UNSUPPORTED'),**observed},description='Attachment detection, not proof of mechanical locking/load safety. Helmet hooks are UNSUPPORTED; belt mapping must be explicitly confirmed.')
 status_props={'onlineStatus':enum('ONLINE','OFFLINE'),'lastSeenAt':timestamp(True),'offlineTimeoutSeconds':{'type':'integer','minimum':1,'description':'Actual configured device heartbeat timeout.'},'telemetryMaxAgeSeconds':{'type':'integer','minimum':1,'description':'Actual freshness threshold; currently equals the device heartbeat timeout.'},'battery':ref('Battery'),'network':ref('Network'),'wear':ref('Wear'),'hookA':ref('Hook'),'hookB':ref('Hook')}
 alarm_types=['SOS','HELMET_REMOVED','AREA_EXIT','RESTRICTED_AREA_ENTRY','TEMPERATURE_HIGH','FALL_OR_IMPACT','FALL','IMPACT','IMMOBILITY','LOW_BATTERY','ELECTRIC_PROXIMITY','HEIGHT_EXCEEDED','BOTH_HOOKS_DETACHED','SINGLE_HOOK_DETACHED','LOW_ANCHOR','BEACON_ENTER','BEACON_EXIT','BODY_TEMPERATURE_HIGH','HEART_RATE_ABNORMAL','BLOOD_PRESSURE_ABNORMAL','UNKNOWN']
+alarm_mapping=json.loads((ROOT/'alarm-mapping.json').read_text(encoding='utf-8'))
+alarm_type_schema=enum(*alarm_types)
+alarm_type_schema.update(description='Classified from confirmed direct-device vendor codes 1/2/3/4/5/6/7/11/12, plus safety-belt-only codes 27/44/46 confirmed in retained raw ca_sos packets from the connected belt; see x-vendor-code-map for device scope. Other codes and safety-belt reports with custom classifications or insufficient evidence remain UNKNOWN with their original code and any existing raw name preserved. No events are inferred from hook, height or battery telemetry; LOW_BATTERY remains reserved. SINGLE_HOOK_DETACHED means the device-reported single hook is detached, without asserting an observed 15-second threshold or adding a timer. Previously declared enum values remain accepted for compatibility. Parsing support does not establish every device model capability.',
+    **{'x-vendor-code-map':alarm_mapping['mappings'],'x-reserved-values':alarm_mapping['reservedAlarmTypes']})
 alarm_props={'eventId':string(minLength=1,maxLength=128,description='Opaque stable business-event ID, not necessarily UUID. Deduplicate by (sourcePlatform,eventId).'),
-    'occurredAt':timestamp(True),'receivedAt':timestamp(True),'alarmType':enum(*alarm_types),'alarmContent':string(minLength=1,maxLength=1000),
-    'rawAlarmType':nullable(maxLength=64),'rawAlarmName':nullable(maxLength=200),'alarmOrigin':enum('DEVICE','PLATFORM'),
+    'occurredAt':timestamp(True),'receivedAt':timestamp(True),'alarmType':alarm_type_schema,'alarmContent':string(minLength=1,maxLength=1000,description='Readable alarm description; unknown reports remain present.'),
+    'rawAlarmType':nullable(maxLength=64,description='Original vendor code as a string; preserved without numeric reinterpretation.'),'rawAlarmName':nullable(maxLength=200,description='Original name when available; otherwise the verified vendor dictionary name. May be null. Not a device capability flag.'),'alarmOrigin':enum('DEVICE','PLATFORM'),
     'positionSource':enum('EVENT','LAST_KNOWN','NONE'),'position':{'anyOf':[ref('Position'),{'type':'null'}]},'positionAgeSeconds':nullable('number',minimum=0,maximum=300)}
 error_codes=[40001,40002,40101,40102,40301,40401,40902,40903,41001,41301,41501,42901,50201,50300,50301,50302,50303,50304]
 envelope={'code':{'type':'integer','const':0},'message':{'const':'success','type':'string'},'requestId':string(format='uuid'),'serverTime':timestamp()}
 schemas={
     'DeviceReference':obj({'deviceType':common['deviceType'],'deviceId':common['deviceId']}),
     'DeviceQuery':obj({'devices':array(ref('DeviceReference'),minItems=1,maxItems=100,uniqueItems=True)},description='At least one explicit device. Any unauthorized reference rejects the entire batch; duplicates are rejected.'),
-    'AlarmQuery':obj({'cursor':nullable(maxLength=512,description='Required; null begins at the earliest retained authorized alarm. Subsequent requests use nextCursor unchanged.'),'limit':{'type':'integer','minimum':1,'maximum':500,'default':100}},required=['cursor']),
+    'AlarmQuery':obj({'cursor':nullable(maxLength=512,description='Required; null starts at sequence zero only when history has not been purged. After retention cleanup use the supplied recovery cursor; null or an expired cursor returns 41001. Subsequent requests use nextCursor unchanged.'),'limit':{'type':'integer','minimum':1,'maximum':500,'default':100}},required=['cursor']),
     'Position':position,'Battery':battery,'Network':network,'Wear':wear,'Hook':hook,
     'PositionItem':obj({**common,'position':{'anyOf':[ref('Position'),{'type':'null'}]},'validity':enum('VALID','STALE','UNKNOWN')}),
     'StatusItem':obj({**common,**status_props}),
-    'AlarmItem':obj({**common,**alarm_props},description='Immutable first occurrence only; business processing, claim or verification is not an alarm clear. Current implementation exports confirmed SOS and UNKNOWN with original vendor code; other enum values are reserved until verified. Historical times can be null when unrecoverable.'),
+    'AlarmItem':obj({**common,**alarm_props},description=f"Original first-occurrence evidence is immutable; business processing, claim or verification is not an alarm clear. Mapping revision {alarm_mapping['revision']} classifies {len(alarm_mapping['mappings'])} confirmed direct-device codes. All other vendor codes, including 17/18/20/21/22, remain UNKNOWN without adding a dictionary name. Querying retained history applies the current classification without rewriting source data, event IDs or cursors. Existing push envelopes retain their captured classification; new captures use the new mapping. Unrecoverable historical times may be null. Deployment and physical device acceptance are separate from this implementation contract."),
     'PositionResponse':obj({**envelope,'data':obj({'items':array(ref('PositionItem'))})}),
     'StatusResponse':obj({**envelope,'data':obj({'items':array(ref('StatusItem'))})}),
     'AlarmResponse':obj({**envelope,'data':obj({'items':array(ref('AlarmItem')),'nextCursor':string(minLength=1,maxLength=512),'hasMore':{'type':'boolean'}})}),
@@ -70,7 +74,7 @@ for kind,request_schema,response_schema in [('positions','DeviceQuery','Position
         'description':'Fuda initiates this read-only query against our platform. No query string, compression, trailing slash, Authorization or X-Wearable-Token. Body <=65536 bytes. Alarm responses use a persistent committed-order cursor, not event time or page number.' if kind=='alarms' else 'Fuda initiates this read-only query against our platform. No query string, compression, trailing slash, Authorization or X-Wearable-Token. Body <=65536 bytes. Response preserves request device order.',
         'security':[{'ApplicationId':[]}],'parameters':[{'name':name,'in':'header','required':True,'schema':schema,'description':description} for name,schema,description in header_defs],
         'requestBody':{'required':True,'content':{'application/json':{'schema':ref(request_schema)}}},'responses':responses}}
-api={'openapi':'3.1.0','info':{'title':'智能穿戴平台—福大 V2 主动拉取接口','version':'2.0.0',
+api={'openapi':'3.1.0','info':{'title':'智能穿戴平台—福大 V2 主动拉取接口','version':alarm_mapping['revision'],
     'description':'Implementation contract for the isolated backend. Default disabled; deployment and joint acceptance are still required. Three HTTP query endpoints; GB/T 28181-2022 video uses a separate cascade contract. Source platform identifier must remain stable. Credentials and authorized devices are private configuration. Alarm cursor is bound to app/key and current authorized real-device set; losing/changing scope/key requires controlled resynchronization. No automatic journal deletion in this release. Repeated cursor reads are safe; receiver deduplicates stable event IDs. Position/status provide latest snapshots, not complete intermediate history.'},
     'servers':[{'url':'https://wearable-api.example.invalid','description':'Placeholder; replace only with the accepted test/production base URL.'}],
     'paths':paths,'components':{'securitySchemes':{'ApplicationId':{'type':'apiKey','in':'header','name':'X-App-Id','description':'App ID alone is insufficient. All four HMAC headers are mandatory.'}},'schemas':schemas}}
@@ -95,7 +99,16 @@ belt_state={**state,'deviceType':'SAFETY_BELT','deviceId':'DEMO-BELT-01',
     'wear':{'status':'UNKNOWN','observedAt':'2026-10-27T07:59:50.000Z','validity':'UNKNOWN'},
     'hookA':{'status':'ATTACHED','observedAt':'2026-10-27T07:59:50.000Z','validity':'VALID'},'hookB':{'status':'DETACHED','observedAt':'2026-10-27T07:59:50.000Z','validity':'VALID'}}
 fixtures['statuses-belt-success']=response({'items':[belt_state]})
-fixtures['alarms-unknown']=response({'items':[{**alarm,'deviceType':'SAFETY_BELT','deviceId':'DEMO-BELT-01','eventId':'example-stable-event-002','alarmType':'UNKNOWN','alarmContent':'设备报警（原始码：6）','rawAlarmType':'6','positionSource':'NONE','position':None,'positionAgeSeconds':None}],'nextCursor':cursor,'hasMore':False})
+fixtures['alarms-unknown']=response({'items':[{**alarm,'deviceType':'SAFETY_BELT','deviceId':'DEMO-BELT-01','eventId':'example-stable-event-002','alarmType':'UNKNOWN','alarmContent':'设备报警（原始码：999）','rawAlarmType':'999','positionSource':'NONE','position':None,'positionAgeSeconds':None}],'nextCursor':cursor,'hasMore':False})
+fixtures['alarms-mapped']=response({'items':[{**alarm,'deviceType':'SAFETY_BELT','deviceId':'DEMO-BELT-01','eventId':'example-stable-event-003','alarmType':'IMMOBILITY','alarmContent':'静默报警','rawAlarmType':'6','rawAlarmName':'静默报警','positionSource':'NONE','position':None,'positionAgeSeconds':None}],'nextCursor':cursor,'hasMore':False})
+# This synthetic source already supplied its raw name; code 20 itself supplies no name fallback.
+fixtures['alarms-temperature-unconfirmed']=response({'items':[{**alarm,'eventId':'example-stable-event-004','alarmType':'UNKNOWN','alarmContent':'设备报警（原始码：20）','rawAlarmType':'20','rawAlarmName':'体温报警','positionSource':'NONE','position':None,'positionAgeSeconds':None}],'nextCursor':cursor,'hasMore':False})
+hook_examples = {'27':'alarms-belt-double-hook', '44':'alarms-belt-single-hook', '46':'alarms-belt-low-anchor'}
+for row in alarm_mapping['mappings']:
+    code = row['rawAlarmType']
+    if code in hook_examples:
+        fixtures[hook_examples[code]]=response({'items':[{**alarm,'deviceType':'SAFETY_BELT','deviceId':'DEMO-BELT-01','eventId':'example-belt-hook-'+code,'alarmType':row['alarmType'],'alarmContent':row['rawAlarmName'],'rawAlarmType':code,'rawAlarmName':row['rawAlarmName'],'positionSource':'NONE','position':None,'positionAgeSeconds':None}],'nextCursor':cursor,'hasMore':False})
+fixtures['alarms-helmet-hook-unknown']=response({'items':[{**alarm,'eventId':'example-helmet-unsupported-27','alarmType':'UNKNOWN','alarmContent':'设备报警（原始码：27）','rawAlarmType':'27','rawAlarmName':None,'positionSource':'NONE','position':None,'positionAgeSeconds':None}],'nextCursor':cursor,'hasMore':False})
 for name,value in fixtures.items(): write(EXAMPLES/(name+'.json'),value)
 body=json.dumps(fixtures['positions-request'],ensure_ascii=False,separators=(',',':'));path='/openapi/wearables/v2/positions/query';timestamp_value='1793088000';nonce='00000000-0000-4000-8000-000000000001'
 digest=hashlib.sha256(body.encode()).hexdigest();canonical='\n'.join(['POST',path,app,timestamp_value,nonce,digest]);signature=hmac.new(test_key,canonical.encode(),hashlib.sha256).hexdigest()
@@ -107,8 +120,9 @@ write(EXAMPLES/'cursor-vector.json',{'warning':'PUBLIC SYNTHETIC TEST ONLY','app
 if __name__=='__main__':
     try:
         from jsonschema import Draft202012Validator, RefResolver
-        mapping={'positions-request':'DeviceQuery','statuses-request':'DeviceQuery','alarms-request':'AlarmQuery','positions-success':'PositionResponse','positions-unknown':'PositionResponse','statuses-success':'StatusResponse','statuses-belt-success':'StatusResponse','alarms-success':'AlarmResponse','alarms-unknown':'AlarmResponse','alarms-empty':'AlarmResponse','error-response':'ErrorResponse'}
+        mapping={'positions-request':'DeviceQuery','statuses-request':'DeviceQuery','alarms-request':'AlarmQuery','positions-success':'PositionResponse','positions-unknown':'PositionResponse','statuses-success':'StatusResponse','statuses-belt-success':'StatusResponse','alarms-success':'AlarmResponse','alarms-unknown':'AlarmResponse','alarms-mapped':'AlarmResponse','alarms-temperature-unconfirmed':'AlarmResponse','alarms-empty':'AlarmResponse','error-response':'ErrorResponse'}
+        mapping.update({name:'AlarmResponse' for name in [*hook_examples.values(),'alarms-helmet-hook-unknown']})
         for name,schema_name in mapping.items(): Draft202012Validator(ref(schema_name),resolver=RefResolver.from_schema(api)).validate(fixtures[name])
-        print('Generated OpenAPI and 13 synthetic examples; 11 request/response fixtures validated.')
+        print(f'Generated OpenAPI and {len(fixtures) + 2} synthetic examples; {len(mapping)} request/response fixtures validated.')
     except ImportError:
         print('Generated OpenAPI and examples; jsonschema is unavailable for fixture validation.')

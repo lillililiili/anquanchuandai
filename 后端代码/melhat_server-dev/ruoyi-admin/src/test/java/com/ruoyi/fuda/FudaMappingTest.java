@@ -40,8 +40,8 @@ class FudaMappingTest {
     }
     @Test void unknownAlarmRemainsRawAndLaterLocationIsNotAttached(){
         JSONObject row=object("deviceType","SAFETY_BELT","deviceId","real-2","eventId","event-1","occurredAt","2026-10-27T07:55:00Z","receivedAt","2026-10-27T08:00:00Z",
-                "rawEvent",object("rawAlarmType","6","type","设备通信"),"device",object("longitude",119.2,"latitude",26.1,"coordinateSystem","WGS84","locationReportedAt","2026-10-27T08:00:00Z"));
-        JSONObject result=alarm("test",row);assertEquals("UNKNOWN",result.getString("alarmType"));assertEquals("6",result.getString("rawAlarmType"));assertEquals("NONE",result.getString("positionSource"));
+                "rawEvent",object("protocol","direct-belt","rawAlarmType","unconfirmed-99","type","设备通信"),"device",object("longitude",119.2,"latitude",26.1,"coordinateSystem","WGS84","locationReportedAt","2026-10-27T08:00:00Z"));
+        JSONObject result=alarm("test",row);assertEquals("UNKNOWN",result.getString("alarmType"));assertEquals("unconfirmed-99",result.getString("rawAlarmType"));assertEquals("NONE",result.getString("positionSource"));
         row.getJSONObject("rawEvent").put("type","人员求助");assertEquals("SOS",alarm("test",row).getString("alarmType"));
     }
 }

@@ -83,11 +83,14 @@ public final class FudaMapping {
     public static JSONObject alarm(String platform,JSONObject row){
         JSONObject event=row.getJSONObject("rawEvent");if(event==null)event=new JSONObject();
         JSONObject out=common(platform,row.getString("deviceType"),row.getString("deviceId"),row.getString("deviceModel"));
-        String rawType=limited(text(event,"rawAlarmType"),64);
-        boolean sos="sos_alarm_record".equals(event.getString("sourceRecordType"))||"人员求助".equals(event.getString("type"));
+        String sourceRawType=text(event,"rawAlarmType"),rawType=limited(sourceRawType,64);
+        FudaAlarmTypes.Result classification=FudaAlarmTypes.classify(row,event,sourceRawType);
         out.put("eventId",row.getString("eventId"));out.put("occurredAt",time(row.get("occurredAt")));out.put("receivedAt",time(row.get("receivedAt")));
-        out.put("alarmType",sos?"SOS":"UNKNOWN");out.put("alarmContent",sos?"设备发起 SOS":"设备报警"+(rawType==null?"":"（原始码："+rawType+"）"));
-        out.put("rawAlarmType",rawType);out.put("rawAlarmName",limited(text(event,"rawAlarmName"),200));
+        out.put("alarmType",classification.type);out.put("alarmContent",classification.content);
+        // Prefer an original name when available; otherwise this is the vendor
+        // dictionary label, not a claim that the device transmitted a name field.
+        String rawName=limited(text(event,"rawAlarmName"),200);
+        out.put("rawAlarmType",rawType);out.put("rawAlarmName",rawName==null?classification.vendorName:rawName);
         out.put("alarmOrigin","platform".equalsIgnoreCase(event.getString("source"))?"PLATFORM":"DEVICE");
         // Legacy events may carry a corroborated last position, which is not proof of an event-time fix.
         JSONObject psource=new JSONObject(event);

@@ -42,6 +42,8 @@ STATUS.data 包含 `onlineStatus/lastSeenAt/offlineTimeoutSeconds/telemetryMaxAg
 
 ALARM.data 沿用报警查询的 `eventId/occurredAt/receivedAt/alarmType/alarmContent/rawAlarmType/rawAlarmName/alarmOrigin/positionSource/position/positionAgeSeconds` 及设备标识。外层 eventId 用于投递去重，内层 data.eventId 是稳定业务报警 ID，用于与报警查询结果对账。处置、核验、同一业务报警再次合并上报不生成新报警推送。
 
+告警映射修订 2.0.3 见 [厂家码映射表](../fuda-api-contract/alarm-mapping.json)：确认来源及设备范围后转换原始码 `1/2/3/4/5/6/7/11/12`，另支持仅适用于安全带的 `27/44/46`（双钩未挂、单钩未挂、高作低挂），厂家原始码保留；其余原码（含 `20`）返回 `UNKNOWN`，不自动补充未经确认的名称。安全带自定义分类或来源证据不足时也保留 `UNKNOWN`。新增入队的报警与查询共用分类规则；原已持久化的推送正文保持冻结，重试不会重写旧 `UNKNOWN` 或生成新的事件 ID。因此同一旧报警在后续查询中可能显示更细分类，而旧推送仍保留原分类。此修订不自动开启推送，也不补推历史。
+
 完整业务字段参考 [现有 OpenAPI](../fuda-api-contract/openapi.json)。推送未知值不因接收端需要而自行定义厂家枚举。
 
 可交给对方开发者的文件：[推送 OpenAPI](openapi.json)、[位置示例](examples/position.json)、[状态示例](examples/status.json)、[报警示例](examples/alarm.json) 和 [公开签名测试向量](examples/signature-vector.json)。这些全部是虚构测试数据；测试向量中的公开密钥不得用于部署。`python build_contract.py` 可从现有查询字段定义重建资料。

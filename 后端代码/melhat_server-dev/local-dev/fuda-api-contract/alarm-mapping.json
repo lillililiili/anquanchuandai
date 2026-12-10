@@ -1,0 +1,29 @@
+{
+  "revision": "2.0.3",
+  "scope": "The nine confirmed codes 1/2/3/4/5/6/7/11/12 retain their documented device scope. Codes 27/44/46 are additionally classified only for SAFETY_BELT direct-belt ca_sos reports, based on retained raw packets from the connected belt. All other codes remain UNKNOWN; existing raw codes and names are preserved. Parsing support is not a claim of every device model's capability or live commissioning.",
+  "source": "对接设备端接口文档250916，第16页；RD-D1+说明书第8页；RD-1102规格书第2、4页；2026-12-09核查的已接入安全带direct-belt ca_sos原始报文，type与msg对应关系为27=双钩未挂接、44=单钩未挂接、46=高作低挂。",
+  "mappings": [
+    {"rawAlarmType": "1", "rawAlarmName": "脱帽报警", "alarmType": "HELMET_REMOVED", "deviceTypes": ["HELMET"], "note": "安全帽专用；安全带同码不作脱帽映射。"},
+    {"rawAlarmType": "2", "rawAlarmName": "离开工作区域报警", "alarmType": "AREA_EXIT", "deviceTypes": ["HELMET", "SAFETY_BELT"], "note": "设备上报的围栏告警。"},
+    {"rawAlarmType": "3", "rawAlarmName": "温度报警", "alarmType": "TEMPERATURE_HIGH", "deviceTypes": ["HELMET", "SAFETY_BELT"], "note": "设备/环境温度超过设定阈值，不是人体体温。"},
+    {"rawAlarmType": "4", "rawAlarmName": "跌落（撞击）报警", "alarmType": "FALL_OR_IMPACT", "deviceTypes": ["HELMET", "SAFETY_BELT"], "note": "厂家合并类型，不拆成跌落或撞击单项。"},
+    {"rawAlarmType": "5", "rawAlarmName": "进入禁区报警", "alarmType": "RESTRICTED_AREA_ENTRY", "deviceTypes": ["HELMET", "SAFETY_BELT"], "note": "设备上报的围栏告警。"},
+    {"rawAlarmType": "6", "rawAlarmName": "静默报警", "alarmType": "IMMOBILITY", "deviceTypes": ["HELMET", "SAFETY_BELT"], "note": "不等同于离线。"},
+    {"rawAlarmType": "7", "rawAlarmName": "SOS 报警", "alarmType": "SOS", "deviceTypes": ["HELMET", "SAFETY_BELT"], "note": "与独立 ca_sip_sos 求助事件统一分类。"},
+    {"rawAlarmType": "11", "rawAlarmName": "近电报警", "alarmType": "ELECTRIC_PROXIMITY", "deviceTypes": ["HELMET", "SAFETY_BELT"], "note": "以设备实际告警上报为准。"},
+    {"rawAlarmType": "12", "rawAlarmName": "登高报警", "alarmType": "HEIGHT_EXCEEDED", "deviceTypes": ["HELMET", "SAFETY_BELT"], "note": "不在接口中假定统一高度阈值。"},
+    {"rawAlarmType": "27", "rawAlarmName": "双钩未挂接", "alarmType": "BOTH_HOOKS_DETACHED", "deviceTypes": ["SAFETY_BELT"], "note": "依据已接入安全带实机ca_sos原始报文的type与msg对应关系确认；仅安全带适用，不从挂钩状态推造事件。"},
+    {"rawAlarmType": "44", "rawAlarmName": "单钩未挂接", "alarmType": "SINGLE_HOOK_DETACHED", "deviceTypes": ["SAFETY_BELT"], "note": "依据已接入安全带实机ca_sos原始报文确认；原文仅为单钩未挂接，不声明15秒触发已实测，接口不增加自动计时。"},
+    {"rawAlarmType": "46", "rawAlarmName": "高作低挂", "alarmType": "LOW_ANCHOR", "deviceTypes": ["SAFETY_BELT"], "note": "依据已接入安全带实机ca_sos原始报文的type与msg对应关系确认；不以高度或挂钩遥测推断告警。"}
+  ],
+  "reservedAlarmTypes": ["FALL", "IMPACT", "LOW_BATTERY", "BEACON_ENTER", "BEACON_EXIT", "BODY_TEMPERATURE_HIGH", "HEART_RATE_ABNORMAL", "BLOOD_PRESSURE_ABNORMAL"],
+  "compatibility": [
+    "No new response fields, routes or enum values. Original device reports, journal rows, event IDs, event times and cursors are unchanged.",
+    "Retained historical alarms are classified when queried. Re-reading a prior event may enrich its classification/name without creating a new event or advancing any receiver cursor automatically.",
+    "Already persisted push envelopes are immutable and retain their original classification. Only newly captured push envelopes use the new mapping. This change does not enable push delivery.",
+    "Unknown, unsupported, mismatched-protocol and out-of-scope codes (including 17/18/20/21/22) are retained as UNKNOWN. Original raw codes and existing raw names are preserved; no dictionary name is inferred for these codes. Never infer an alarm from telemetry or hook state.",
+    "Safety-belt reports with custom classifications or insufficient source evidence remain UNKNOWN instead of reinterpreting a shared numeric code. Existing raw evidence and names are preserved.",
+    "Codes 27/44/46 are safety-belt-only meanings established from that connected device's raw ca_sos packets. They do not classify helmet reports or derive events from hook, height or battery telemetry. LOW_BATTERY remains reserved because its raw event code is unconfirmed.",
+    "SINGLE_HOOK_DETACHED preserves the device's single-hook-detached event meaning; this revision neither proves a 15-second trigger nor adds a timeout timer."
+  ]
+}

@@ -59,4 +59,39 @@ class FudaQueryServiceTest {
         JSONObject result=service().query("statuses",principal(),object("devices",JSONArray.of(object("deviceType","HELMET","deviceId","real-1"))));
         assertEquals("OFFLINE",((JSONObject)((List<?>)result.get("items")).get(0)).getString("onlineStatus"));
     }
+    @Test void mappedHistoricalAlarmKeepsIdentityCursorScopeAndSourceEvidence(){
+        register();
+        Set<String> scope=Collections.singleton("HELMET:real-1");
+        JSONObject rawEvent=object("source","device","protocol","direct-helmet","sourceRecordType","real_time_alarm",
+                "rawAlarmType","6","type","设备通信");
+        JSONObject row=object("deviceType","HELMET","deviceId","real-1","eventId","historical-alarm-6",
+                "occurredAt","2026-10-20T01:02:03Z","receivedAt","2026-10-27T07:00:00Z",
+                "rawEvent",rawEvent,"exportSequence",5L);
+        String before=row.toJSONString();
+        when(journal.highWatermark()).thenReturn(10L);
+        when(journal.scan(0L,1,scope)).thenReturn(new FudaAlarmJournal.AlarmPage(Collections.singletonList(row),5L,true));
+        when(journal.scan(5L,1,scope)).thenReturn(new FudaAlarmJournal.AlarmPage(Collections.emptyList(),10L,false));
+
+        JSONObject first=service().query("alarms",principal(),object("cursor",null,"limit",1));
+        JSONObject item=(JSONObject)((List<?>)first.get("items")).get(0);
+        assertEquals("IMMOBILITY",item.getString("alarmType"));
+        assertEquals("6",item.getString("rawAlarmType"));
+        assertEquals("historical-alarm-6",item.getString("eventId"));
+        assertEquals("2026-10-20T01:02:03.000Z",item.getString("occurredAt"));
+        assertEquals("2026-10-27T07:00:00.000Z",item.getString("receivedAt"));
+        assertEquals("HELMET",item.getString("deviceType"));assertEquals("real-1",item.getString("deviceId"));
+        assertFalse(item.containsKey("rawEvent"));assertFalse(item.containsKey("exportSequence"));
+        assertTrue(first.getBooleanValue("hasMore"));
+        assertEquals(5L,FudaCursor.decode(principal(),scope,first.getString("nextCursor")));
+        assertEquals(before,row.toJSONString(),"reading a mapped alarm must not rewrite journal evidence");
+
+        JSONObject repeated=service().query("alarms",principal(),object("cursor",null,"limit",1));
+        assertEquals(first,repeated,"retrying the same page must keep the same event IDs and cursor");
+        JSONObject next=service().query("alarms",principal(),object("cursor",first.getString("nextCursor"),"limit",1));
+        assertTrue(((List<?>)next.get("items")).isEmpty());assertFalse(next.getBooleanValue("hasMore"));
+        assertEquals(10L,FudaCursor.decode(principal(),scope,next.getString("nextCursor")));
+        assertEquals(before,row.toJSONString());
+        verify(journal,times(2)).scan(0L,1,scope);verify(journal).scan(5L,1,scope);
+        verifyNoInteractions(guardian,access,beltAccess);
+    }
 }
