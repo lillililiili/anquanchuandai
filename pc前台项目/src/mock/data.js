@@ -4,7 +4,7 @@
   import { isSimulatedWatch, isSimulatedVital, projectCachedSamples, projectSingleSimulatedWatch } from "../lib/sample-data.js";
   import { beijingDate, beijingTime } from "../lib/location.js";
   import { communicationGuard } from "../lib/communication-guard.js";
-  import { beltAlarmTitle } from "../../../shared/belt-alarm-names.mjs";
+  import { presentAlarm } from "../lib/alarm-list.js";
 
   import { currentWorkFor, workBusinessEnabled, workOnDate } from "../lib/work-business.js";
 
@@ -20,7 +20,7 @@
   };
   function withoutAdministrativeAreas(snapshot) {
     const next = { ...snapshot };
-    if (Array.isArray(snapshot.events)) next.events = snapshot.events.map(event => ({ ...event, title: beltAlarmTitle(event) }));
+    if (Array.isArray(snapshot.events)) next.events = snapshot.events.map(presentAlarm);
     delete next.mapAreas;
     for (const kind of ['people', 'devices', 'groups', 'works']) {
       if (!Array.isArray(snapshot[kind])) continue;

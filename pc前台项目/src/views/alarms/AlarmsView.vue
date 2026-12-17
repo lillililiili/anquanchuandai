@@ -1,6 +1,6 @@
 <script setup>
 import { workBusinessEnabled, eventSource } from '@/lib/work-business';
-import { computed, reactive, ref, watch, watchEffect } from "vue";
+import { computed, reactive, watch, watchEffect } from "vue";
 import AppButton from "@/components/ui/AppButton.vue";
 import AppEmpty from "@/components/ui/AppEmpty.vue";
 import AppField from "@/components/ui/AppField.vue";
@@ -17,67 +17,36 @@ import EventLocation from "@/components/domain/EventLocation.vue";
 import VideoFrame from "@/components/domain/VideoFrame.vue";
 import { db } from "@/mock/runtime";
 import { session, filtersOf } from "@/stores/session";
-import { events, personName, revision, search, statusColor } from "@/lib/queries";
+import { events, revision, statusColor } from "@/lib/queries";
 import { toast } from "@/stores/notify";
 import { externalStatusPresentation, hasExternalSource } from '@/lib/external-status';
 import { eventVideoSupported } from '@/lib/person-equipment';
-import { BELT_ALARM_NAMES } from '../../../../shared/belt-alarm-names.mjs';
+import { alarmOptions, alarmRows, alarmStamp, validAlarmRange } from '@/lib/alarm-list';
 
 const workEnabled = computed(() => { revision(); return workBusinessEnabled(db); });
 const typeOptions = computed(() => {
   revision();
-  const names = new Set(Object.values(BELT_ALARM_NAMES));
-  const reported = [...new Set(events().map(item => item.title).filter(title => names.has(title)))];
-  return [["", "全部"], ...reported, "人员求助", "电子围栏", "设备通信", "低电量", "位置异常", "安全带挂接", "生命体征"];
+  return [["", "全部"], ...alarmOptions(events())];
 });
 const statusOptions = [["", "全部"], "待现场核验", "待认领", "处理中", "已核验"];
 const columns = ["事件编号", "类型", "人员", "设备编号", "发生时间", "状态", "操作"];
 
-const stored = filtersOf("alarms");
-const draft = reactive({
-  q: stored.q || "",
-  date: stored.date || "",
-  type: stored.type || "",
-  status: stored.status || "",
-});
+const empty = { q: "", from: "", to: "", type: "", status: "" };
+const draft = reactive({ ...empty, ...filtersOf("alarms") });
 
 // A global notice can select fence alarms while this page is already open.
 watch(() => session.filters.alarms, (value = {}) => {
-  for (const field of ['q', 'date', 'type', 'status']) draft[field] = value[field] || '';
+  Object.assign(draft, empty, value);
 });
-
-function urgency(item) {
-  if (item.type === "人员求助" && item.status !== "已核验") return 0;
-  if (item.status === "待认领") return 1;
-  if (item.status === "待现场核验") return 2;
-  if (item.status === "处理中") return 3;
-  return 4;
-}
 
 const alarms = computed(() => {
   revision();
-  const query = filtersOf("alarms");
-  return events()
-    .filter(
-      (item) =>
-        search(item.deviceId, query.q) &&
-        (!query.date || item.date === query.date) &&
-        (!query.type || item.type === query.type || item.title === query.type) &&
-        (!query.status || item.status === query.status),
-    )
-    .sort((a, b) => urgency(a) - urgency(b) || (b.date + b.time).localeCompare(a.date + a.time));
+  return alarmRows(events(), filtersOf("alarms"));
 });
 
 const openSos = computed(() => alarms.value.filter((item) => item.type === "人员求助" && item.status !== "已核验"));
 const leadSos = computed(() => openSos.value[0] || null);
 const sosSelected = computed(() => selectedAlarm.value?.type === "人员求助" && selectedAlarm.value?.status !== "已核验");
-
-const noticedSos = ref(false);
-watchEffect(() => {
-  if (noticedSos.value || !leadSos.value) return;
-  session.event = leadSos.value.id;
-  noticedSos.value = true;
-});
 
 watchEffect(() => {
   const current = alarms.value.find((item) => item.id === session.event) || alarms.value[0];
@@ -105,20 +74,13 @@ const summaryCards = computed(() => {
 });
 
 function applyFilters() {
-  session.filters.alarms = {
-    q: draft.q,
-    date: draft.date,
-    type: draft.type,
-    status: draft.status,
-  };
+  if (!validAlarmRange(draft)) return toast("结束日期不能早于开始日期", true);
+  session.filters.alarms = { ...draft };
 }
 
 function resetFilters() {
   session.filters.alarms = {};
-  draft.q = "";
-  draft.date = "";
-  draft.type = "";
-  draft.status = "";
+  Object.assign(draft, empty);
 }
 
 function selectAlarm(event, id) {
@@ -171,17 +133,22 @@ function rowClass(item) {
         <span class="sos-call-mark">SOS</span>
         <span class="sos-call-copy">
           <strong>{{ leadSos.snapshot?.personName || '未关联人员设备' }} 正在求助</strong>
-          <small>{{ leadSos.title }} · {{ leadSos.deviceId }} · {{ leadSos.date }} {{ leadSos.time }}<template v-if="openSos.length > 1"> · 另有 {{ openSos.length - 1 }} 起 SOS</template></small>
+          <small>{{ leadSos.title }} · {{ leadSos.deviceId }} · {{ alarmStamp(leadSos) }}<template v-if="openSos.length > 1"> · 另有 {{ openSos.length - 1 }} 起 SOS</template></small>
         </span>
         <span class="sos-call-go">立即响应</span>
       </a>
-      <FilterBar data-form="filters" @submit="applyFilters" @reset="resetFilters">
+      <FilterBar class="alarm-filters" data-form="filters" @submit="applyFilters" @reset="resetFilters">
         <AppField label="设备编号">
           <AppInput v-model="draft.q" name="q" placeholder="请输入设备编号" />
         </AppField>
-        <AppField label="日期">
-          <AppInput v-model="draft.date" name="date" type="date" />
-        </AppField>
+        <div class="field alarm-dates" role="group" aria-label="日期范围">
+          <span>日期范围</span>
+          <div class="alarm-dates-inputs">
+            <AppInput v-model="draft.from" name="from" type="date" placeholder="开始日期" aria-label="开始日期" :max="draft.to || undefined" />
+            <span>至</span>
+            <AppInput v-model="draft.to" name="to" type="date" placeholder="结束日期" aria-label="结束日期" :min="draft.from || undefined" />
+          </div>
+        </div>
         <AppField label="事件类型">
           <AppSelect v-model="draft.type" name="type" :options="typeOptions" />
         </AppField>
@@ -207,7 +174,7 @@ function rowClass(item) {
             </td>
             <td>{{ item.snapshot?.personName || '未关联人员' }}</td>
             <td>{{ item.deviceId }}</td>
-            <td>{{ item.date }} {{ item.time }}</td>
+            <td>{{ alarmStamp(item) }}</td>
             <td><AppTag :color="statusColor(item.status)">{{ item.status }}</AppTag></td>
             <td>
               <a v-if="item.type === '人员求助' && item.status !== '已核验'" class="btn small danger sos-row-go" :href="'#/event/' + item.id" @click.stop>立即响应</a>
@@ -237,7 +204,7 @@ function rowClass(item) {
           <dt>告警认领人</dt><dd>{{ selectedAlarm.claimedByName || '待认领' }}</dd>
           <dt>核验人</dt><dd>{{ selectedAlarm.verification?.actorName || '尚未核验' }}</dd>
           <dt>发生时间</dt>
-          <dd>{{ selectedAlarm.date }} {{ selectedAlarm.time }}</dd>
+          <dd>{{ alarmStamp(selectedAlarm) }}</dd>
         </dl>
         <div v-if="selectedAlarm.type === '设备通信' || selectedAlarm.type === '安全带挂接'" class="warning-box" style="margin-top:15px">
           <h3 style="font-size:15px">连接或挂接信号不直接判定穿戴违规</h3>
@@ -270,3 +237,11 @@ function rowClass(item) {
     </AppPanel>
   </div>
 </template>
+
+<style scoped>
+.alarm-filters.filters > .field { flex: 1 1 142px; min-width: 132px; }
+.alarm-filters.filters > .alarm-dates { flex: 1.6 1 358px; min-width: 350px; }
+.alarm-dates-inputs { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; width: 100%; }
+.alarm-dates-inputs > span { color: var(--theme-muted); }
+.alarm-dates-inputs :deep(.ui-date) { width: 100%; min-width: 0; }
+</style>

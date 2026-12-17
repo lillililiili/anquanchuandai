@@ -1,5 +1,6 @@
 import * as splitHelmet from '../../shared/split-helmet.mjs';
 import * as workBusiness from '../src/lib/work-business.js';
+import * as alarmList from '../src/lib/alarm-list.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -52,6 +53,7 @@ async function render(path, f, components = {}, props = {}) {
   const modules = {
     '../../../../shared/split-helmet.mjs': splitHelmet, '@/stores/modal': { openModal() {} },
     '@/lib/work-business': workBusiness,
+    '@/lib/alarm-list': alarmList,
     vue: Vue, 'vue/server-renderer': SSR, 'vue-router': { useRoute: () => f.route },
     '@/mock/runtime': { db: f.db, tick: Vue.ref(0), connection: Vue.ref({ status: 'online' }) }, '@/mock/data': { typeNames: { H: '安全帽', B: '安全带', W: '手表' } },
     '@/lib/sample-data': sampleData, '@/lib/helmet-device-call': helmetCalls,

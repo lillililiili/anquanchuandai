@@ -29,6 +29,7 @@ import { toast } from "@/stores/notify";
 import { externalStatusPresentation, hasExternalSource } from '@/lib/external-status';
 import { eventVideoSupported } from '@/lib/person-equipment';
 import { formatBeijingDateTime } from '@/lib/date-time';
+import { alarmStamp } from '@/lib/alarm-list';
 
 const workEnabled = computed(() => { revision(); return workBusinessEnabled(db); });
 const route = useRoute();
@@ -221,7 +222,7 @@ function openMaterials() {
           <AppIcon name="alarm-warning-line" color="yellow" />
           <h1>{{ eventRecord.title }}</h1>
           <AppTag :color="statusColor(eventRecord.status)">{{ eventRecord.status }}</AppTag>
-          <small>{{ eventRecord.snapshot?.personName || '未关联人员' }} · {{ eventRecord.deviceId }} · {{ eventRecord.date }} {{ eventRecord.time }}</small>
+          <small>{{ eventRecord.snapshot?.personName || '未关联人员' }} · {{ eventRecord.deviceId }} · {{ alarmStamp(eventRecord) }}</small>
         </div>
         <AppPanel title="事件关联信息">
           <div class="grid equal" :style="workEnabled ? undefined : { gridTemplateColumns: '1fr' }">

@@ -5,6 +5,7 @@ import { parse, compileScript } from '@vue/compiler-sfc';
 import * as Vue from 'vue';
 import * as SSR from 'vue/server-renderer';
 import * as dateTime from '../src/lib/date-time.js';
+import * as alarmList from '../src/lib/alarm-list.js';
 
 const filename = 'EventView.vue';
 const source = await readFile(new URL('../src/views/event/EventView.vue', import.meta.url), 'utf8');
@@ -28,6 +29,7 @@ async function submittedLabel(submittedAt) {
     verification: { submittedAt, actorName: '核验人员', conclusion: '需现场处理', situation: '已确认', measures: '' } };
   const unexpected = () => { throw Error('Rendering verification time must not perform network or device actions'); };
   const modules = {
+    '@/lib/alarm-list': alarmList,
     vue: Vue, 'vue/server-renderer': SSR, 'vue-router': { useRoute: () => ({ params: { id: event.id } }) },
     '@/mock/runtime': { db: { event: () => event, work: () => null, device: () => null, state: { media: [] }, verify: unexpected, observe: unexpected } },
     '@/stores/session': { session: Vue.reactive({ station: 'S1', formDrafts: {} }) },
