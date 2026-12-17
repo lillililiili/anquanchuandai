@@ -117,7 +117,7 @@ public class FudaPushCapture {
                 positionItem(base(ledger,type,id),telemetry,timeout(type),observedClock));
     }
 
-    public void saved(JSONObject state, Map<String,JSONObject> previous, Set<String> previousEventIds, boolean historical) {
+    public void saved(JSONObject state, Map<String,JSONObject> previous, List<JSONObject> insertedAlarms, boolean historical) {
         if(!enabled()||historical)return; // No implicit historical bulk push when first importing a database.
         JSONArray devices=state.getJSONArray("devices");
         if(devices!=null)for(Object raw:devices) {
@@ -137,14 +137,9 @@ public class FudaPushCapture {
             emit(ledger,type,id,"STATUS",trigger,"presence:"+UUID.randomUUID(),now(clock),
                     statusItem(base(ledger,type,id),value,timeout(type),belts,clock));
         }
-        JSONArray events=state.getJSONArray("events");
-        if(events!=null)for(Object raw:events) {
-            JSONObject event=(JSONObject)raw; String id=event.getString("id");
-            if(id==null||previousEventIds.contains(id))continue;
-            // The journal decides what is a real, immutable first alarm. Do not reimplement alarm classification.
-            List<JSONObject> rows=jdbc.query("SELECT body FROM fuda_alarm_journal WHERE event_hash=?",(rs,n)->JSONObject.parseObject(rs.getString(1)),FudaPushOutbox.hash(id));
-            if(rows.size()!=1||!id.equals(rows.get(0).getString("eventId")))continue;
-            JSONObject row=rows.get(0); String type=row.getString("deviceType"),deviceId=row.getString("deviceId");
+        // The exact journal inserts, including later reports on open cases, drive both APIs.
+        for(JSONObject row:insertedAlarms) {
+            String id=row.getString("eventId"),type=row.getString("deviceType"),deviceId=row.getString("deviceId");
             JSONObject ledger=authorized(type,deviceId); if(ledger==null)continue;
             emit(ledger,type,deviceId,"ALARM","ALARM",id,time(row.get("occurredAt")),alarm(query.getSourcePlatform(),row));
         }

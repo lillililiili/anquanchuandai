@@ -80,20 +80,19 @@ public class FudaAlarmJournal {
                     (rs, n) -> JSONObject.parseObject(rs.getString(1)))));
             state.put("events", new JSONArray(jdbc.query("SELECT body FROM wearable_event WHERE namespace='guardian' AND collection_key='events' ORDER BY observed_at,record_key",
                     (rs, n) -> JSONObject.parseObject(rs.getString(1)))));
-            appendCandidates(state, Collections.emptySet(), true, counter);
+            appendCandidates(state, Collections.emptyMap(), true, counter);
             jdbc.update("UPDATE fuda_alarm_journal_state SET backfill_completed_at=? WHERE id=1", System.currentTimeMillis());
             return null;
         });
     }
 
-    /** Package-private: called only within the transaction that first persists these business events. */
-    void appendNew(JSONObject state, Set<String> previousEventIds, boolean historicalImport) {
+    /** A present key denotes an existing case. Only changed helmet cases have a non-null prior body. */
+    List<JSONObject> appendNew(JSONObject state, Map<String,JSONObject> previousEvents, boolean historicalImport) {
         if (!TransactionSynchronizationManager.isActualTransactionActive())
             throw new IllegalStateException("报警导出日志必须与业务事件处于同一事务");
         JSONArray events = state.getJSONArray("events");
-        if (events == null || events.stream().noneMatch(raw -> raw instanceof JSONObject
-                && !previousEventIds.contains(((JSONObject) raw).getString("id")))) return;
-        appendCandidates(state, previousEventIds, historicalImport, counterForUpdate());
+        if (events == null || events.isEmpty()) return Collections.emptyList();
+        return appendCandidates(state, previousEvents, historicalImport, null);
     }
 
     /** Keep only reception-time attribution while the existing durable receipt is being applied. */
@@ -117,23 +116,35 @@ public class FudaAlarmJournal {
         }
     }
 
-    private void appendCandidates(JSONObject state, Set<String> previousEventIds, boolean historical, JSONObject counter) {
+    private List<JSONObject> appendCandidates(JSONObject state, Map<String,JSONObject> previousEvents,
+                                               boolean historical, JSONObject counter) {
+        List<JSONObject> candidates = new ArrayList<>();
         Map<String, JSONObject> devices = new HashMap<>();
         JSONArray listed = state.getJSONArray("devices");
         if (listed != null) for (Object raw : listed) if (raw instanceof JSONObject) {
             JSONObject device = (JSONObject) raw;
             devices.put(device.getString("id"), device);
         }
-        long sequence = counter.getLongValue("sequence");
         JSONArray events = state.getJSONArray("events");
         if (events != null) for (Object raw : events) {
             if (!(raw instanceof JSONObject)) continue;
             JSONObject event = (JSONObject) raw;
             String eventId = event.getString("id");
-            if (previousEventIds.contains(eventId)) continue;
+            if (previousEvents.containsKey(eventId)) {
+                JSONObject prior = previousEvents.get(eventId);
+                if (!historical && prior != null) appendMergedReports(event, prior, candidates);
+                continue;
+            }
             JSONObject receipt = historical ? null : receiptEvidence.get();
             JSONObject item = snapshot(event, devices.get(event.getString("deviceId")), historical, receipt, initialHelmetEvidence(event));
-            if (item == null) continue;
+            if (item != null) candidates.add(item);
+        }
+        if (candidates.isEmpty()) return Collections.emptyList();
+        if (counter == null) counter = counterForUpdate();
+        long sequence = counter.getLongValue("sequence");
+        List<JSONObject> inserted = new ArrayList<>();
+        for (JSONObject item : candidates) {
+            String eventId = item.getString("eventId");
             String eventHash = identityHash(eventId);
             // A current read also works when an outer MySQL transaction established an older
             // REPEATABLE_READ snapshot before waiting for the counter lock.
@@ -150,9 +161,68 @@ public class FudaAlarmJournal {
             jdbc.update("INSERT INTO fuda_alarm_journal (export_sequence,event_id,event_hash,device_key,scope_hash,internal_device_id,recorded_at,body) VALUES (?,?,?,?,?,?,?,?)",
                     sequence, eventId, eventHash, deviceKey, identityHash(deviceKey),
                     item.getString("internalDeviceId"), System.currentTimeMillis(), item.toJSONString());
+            inserted.add(item);
         }
         if (sequence != counter.getLongValue("sequence"))
             jdbc.update("UPDATE fuda_alarm_journal_state SET committed_sequence=? WHERE id=1", sequence);
+        return inserted;
+    }
+
+    /** Compare durable source identities, never counters, timestamps or the mutable case status.
+     * The initial source already owns the original eventId. Do not expand pre-upgrade history. */
+    private void appendMergedReports(JSONObject event, JSONObject prior, List<JSONObject> candidates) {
+        if (!"direct-helmet".equals(event.getString("protocol")) || !"device".equals(event.getString("source"))
+                || !"direct-helmet".equals(prior.getString("protocol")) || !"device".equals(prior.getString("source"))
+                || !Objects.equals(event.get("deviceId"), prior.get("deviceId")) || simulated(event)
+                || simulated(prior) || simulated(event.getJSONObject("snapshot"))) return;
+        JSONArray sources = event.getJSONArray("sourceRecords");
+        if (sources == null || sources.isEmpty()) return;
+        Set<String> seen = new HashSet<>();
+        JSONArray previous = prior.getJSONArray("sourceRecords");
+        if (previous != null) for (Object raw : previous) {
+            if (raw instanceof JSONObject) seen.add(sourceKey((JSONObject) raw));
+        }
+        for (Object raw : sources) {
+            if (!(raw instanceof JSONObject)) continue;
+            JSONObject source = (JSONObject) raw;
+            String key = sourceKey(source);
+            if (key == null || !seen.add(key)) continue;
+            JSONObject evidence = mergedHelmetEvidence(event, source);
+            if (evidence == null) continue;
+            // Build a fresh projection: no time, position or raw code may leak from the first report.
+            JSONObject report = new JSONObject();
+            report.put("id", "HR-" + identityHash(event.getString("id") + "\n" + key));
+            report.put("deviceId", event.get("deviceId"));
+            report.put("protocol", "direct-helmet");
+            report.put("source", "device");
+            JSONObject row = snapshot(report, null, false, null, evidence);
+            if (row != null) candidates.add(row);
+        }
+    }
+
+    private static String sourceKey(JSONObject source) {
+        String type = source.getString("type");
+        if (!"real_time_alarm".equals(type) && !"sos_alarm_record".equals(type)) return null;
+        Object id = source.get("id");
+        return id instanceof Number && ((Number) id).longValue() > 0 ? type + ":" + id : null;
+    }
+
+    private JSONObject mergedHelmetEvidence(JSONObject event, JSONObject source) {
+        String type = source.getString("type");
+        Long id = source.getLong("id");
+        String eventId = event.getString("id"), deviceId = event.getString("deviceId");
+        List<JSONObject> matches = jdbc.query(
+                "SELECT event_id,device_id,source_type,body FROM helmet_event_link WHERE source_type=? AND source_record_id=?",
+                (rs, n) -> eventId.equals(rs.getString(1)) && deviceId.equals(rs.getString(2)) && type.equals(rs.getString(3))
+                        ? JSONObject.parseObject(rs.getString(4)) : null, type, id);
+        JSONObject envelope = matches.isEmpty() ? null : matches.get(0);
+        if (envelope == null || envelope.getJSONObject("initialReport") == null
+                || !eventId.equals(envelope.getString("eventId")) || !deviceId.equals(envelope.getString("deviceId"))
+                || !type.equals(envelope.getString("sourceRecordType")) || !id.equals(envelope.getLong("sourceRecordId"))
+                || !("sos_alarm_record".equals(type) ? "ca_sip_sos" : "ca_sos").equals(envelope.getString("act"))
+                || normalized(envelope.getString("receivedAt")) == null || simulated(envelope)) return null;
+        JSONObject device = envelope.getJSONObject("device");
+        return device != null && deviceId.equals(device.getString("id")) ? envelope : null;
     }
 
     /** The original helmet envelope outlives delayed business projection and later review. */

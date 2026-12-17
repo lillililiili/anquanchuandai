@@ -54,18 +54,23 @@ class HelmetBusinessJournalTest {
         assertEquals(3,jdbc.queryForObject("SELECT closure_version FROM helmet_event_link WHERE event_id='HE-test'",Integer.class));
     }
 
-    @Test void repeatedRawReportsShareAnOpenCaseButProjectionAcknowledgesOnlyItsExactSource() {
+    @Test void eachReceiptHasItsOwnCaseAndIndependentVerificationEvenWhenTheFirstIsStillOpen() {
         JSONObject first=envelope(),second=envelope(2);raw(2);
         journal.event(first);journal.event(second);
-        assertEquals(first.getString("eventId"),second.getString("eventId"));
-        assertEquals(1,second.getJSONObject("initialReport").getLongValue("sourceRecordId"));
+        assertNotEquals(first.getString("eventId"),second.getString("eventId"));
+        assertNotEquals(first.getString("eventGroupKey"),second.getString("eventGroupKey"));
+        assertFalse(second.containsKey("initialReport"));
         assertEquals(2,journal.pending().size());
         journal.projected(first);
         assertEquals(2,journal.pending().get(0).getLongValue("sourceRecordId"));
         assertEquals(1,journal.pending().size());
         journal.close(verified(first.getString("eventId")));
-        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM real_time_alarm WHERE is_handled=1",Integer.class));
-        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM helmet_event_link WHERE closure_version=3",Integer.class));
+        assertEquals(0,jdbc.queryForObject("SELECT is_handled FROM real_time_alarm WHERE id=2",Integer.class));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM helmet_event_link WHERE closure_version=3",Integer.class));
+        JSONObject replay=envelope(2);
+        new HelmetBusinessJournal(jdbc).event(replay);
+        assertEquals(second.getString("eventId"),replay.getString("eventId"));
+        assertEquals(Collections.singletonList(second.getString("eventId")),journal.openEventIds());
         JSONObject third=envelope(3);raw(3);journal.event(third);
         assertNotEquals(first.getString("eventId"),third.getString("eventId"));
         assertEquals(0,jdbc.queryForObject("SELECT is_handled FROM real_time_alarm WHERE id=3",Integer.class));
@@ -80,7 +85,7 @@ class HelmetBusinessJournalTest {
         }
     }
 
-    @Test void concurrentTransactionsPreserveEveryRawAndShareExactlyOneCase() throws Exception {
+    @Test void concurrentTransactionsKeepAllDistinctAlarmsIndependent() throws Exception {
         ExecutorService pool=Executors.newFixedThreadPool(8);CountDownLatch start=new CountDownLatch(1);
         List<Future<String>> futures=new ArrayList<>();
         try {
@@ -92,14 +97,14 @@ class HelmetBusinessJournalTest {
             }));}
             start.countDown();Set<String> ids=new HashSet<>();
             for(Future<String> result:futures) ids.add(result.get(10,TimeUnit.SECONDS));
-            assertEquals(1,ids.size());assertEquals(24,journal.pending().size());
+            assertEquals(24,ids.size());assertEquals(24,journal.pending().size());
             assertEquals(25,jdbc.queryForObject("SELECT COUNT(*) FROM real_time_alarm",Integer.class));
             journal.close(verified(ids.iterator().next()));
-            assertEquals(24,jdbc.queryForObject("SELECT COUNT(*) FROM real_time_alarm WHERE is_handled=1",Integer.class));
+            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM real_time_alarm WHERE is_handled=1",Integer.class));
         } finally {pool.shutdownNow();}
     }
 
-    @Test void closureWaitsForInFlightAdmissionAndClosesAllItsSources() throws Exception {
+    @Test void closingOneCaseNeverClosesAnotherInFlightReport() throws Exception {
         JSONObject first=envelope();journal.event(first);
         ExecutorService pool=Executors.newFixedThreadPool(2);CountDownLatch admitted=new CountDownLatch(1),commit=new CountDownLatch(1);
         try {
@@ -110,13 +115,16 @@ class HelmetBusinessJournalTest {
             assertTrue(admitted.await(5,TimeUnit.SECONDS));
             Future<?> close=pool.submit(()->journal.close(verified(first.getString("eventId"))));
             commit.countDown();receive.get(5,TimeUnit.SECONDS);close.get(5,TimeUnit.SECONDS);
-            assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM real_time_alarm WHERE is_handled=1",Integer.class));
-            assertTrue(journal.openEventIds().isEmpty());
+            assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM real_time_alarm WHERE is_handled=1",Integer.class));
+            assertEquals(1,journal.openEventIds().size());
         } finally {commit.countDown();pool.shutdownNow();}
     }
 
-    @Test void closureFailureRollsBackAllRawUpdatesAndLeavesCaseOpenForRecovery() {
-        JSONObject first=envelope();journal.event(first);journal.event(envelope(2));
+    @Test void legacyMultiSourceClosureRollsBackAllRawUpdatesAndLeavesCaseOpenForRecovery() {
+        JSONObject first=envelope();journal.event(first);
+        // Historical links predate the one-event-per-receipt rule.
+        jdbc.update("INSERT INTO helmet_event_link (event_id,group_key,source_type,source_record_id,device_id,received_at,body) "
+                +"SELECT event_id,group_key,source_type,2,device_id,2,body FROM helmet_event_link WHERE source_record_id=1");
         assertThrows(IllegalStateException.class,()->journal.close(verified(first.getString("eventId"))));
         assertEquals(0,jdbc.queryForObject("SELECT is_handled FROM real_time_alarm WHERE id=1",Integer.class));
         assertEquals(0,jdbc.queryForObject("SELECT MAX(closure_version) FROM helmet_event_link",Integer.class));
@@ -125,13 +133,14 @@ class HelmetBusinessJournalTest {
         assertTrue(journal.openEventIds().isEmpty());
     }
 
-    @Test void sosRepeatedSourcesAlsoCloseTogetherWithoutChangingTheirDescriptions() {
+    @Test void repeatedSosIsAlwaysAnIndependentCase() {
         jdbc.execute("CREATE TABLE sos_alarm_record (id BIGINT PRIMARY KEY,process_status INT,handler VARCHAR(64),handle_time TIMESTAMP,update_by VARCHAR(64),update_time TIMESTAMP,create_by VARCHAR(64),del_flag VARCHAR(1),description VARCHAR(100))");
         for(long id=1;id<=2;id++) {
             jdbc.update("INSERT INTO sos_alarm_record (id,process_status,create_by,del_flag,description) VALUES (?,0,'direct-helmet','0','original-sos')",id);
             JSONObject report=envelope(id);report.put("sourceRecordType","sos_alarm_record");report.put("act","ca_sip_sos");journal.event(report);
         }
         journal.close(verified("HE-test"));
-        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM sos_alarm_record WHERE process_status=1 AND description='original-sos'",Integer.class));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM sos_alarm_record WHERE process_status=1 AND description='original-sos'",Integer.class));
+        assertEquals(0,jdbc.queryForObject("SELECT process_status FROM sos_alarm_record WHERE id=2",Integer.class));
     }
 }

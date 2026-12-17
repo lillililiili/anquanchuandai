@@ -6,7 +6,7 @@ import java.util.function.Supplier;
 /**
  * Orders alarm admission, file projection and final verification in this single-writer service.
  * Always acquire before either GuardianStore or SQL; never call from a store update callback.
- * SQL group row locks independently protect the durable many-to-one association.
+ * SQL row locks protect each durable receipt and the closure of historical grouped cases.
  */
 public final class HelmetEventLifecycle {
     private static final ReentrantLock LOCK = new ReentrantLock(true);

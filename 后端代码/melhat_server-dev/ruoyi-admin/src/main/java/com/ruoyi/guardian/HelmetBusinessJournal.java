@@ -30,36 +30,31 @@ public class HelmetBusinessJournal {
                 point.getString("areaId"),point.getLongValue("receivedMillis"),point.getLongValue("queryMillis"),point.toJSONString());
     }
     public void event(JSONObject event) {
-        if (event.getLong("sourceRecordId") == null) throw new IllegalStateException("告警原始记录编号缺失");
+        if (event.getLong("sourceRecordId") == null || event.getString("sourceRecordType") == null)
+            throw new IllegalStateException("告警原始记录编号缺失");
         transaction.execute(status -> {
-            String key=groupKey(event);
-            // Upsert creates the mutex row without a check/insert race, and joins the raw-report transaction.
+            // One lock per durable receipt. Repeated device/type/binding values are not duplicates.
+            String key=org.apache.commons.codec.digest.DigestUtils.sha256Hex(
+                    "receipt:"+event.getString("sourceRecordType")+":"+event.getLong("sourceRecordId"));
             jdbc.update("INSERT INTO helmet_event_group (group_key) VALUES (?) ON DUPLICATE KEY UPDATE group_key=group_key",key);
-            JSONObject group=jdbc.queryForObject("SELECT open_event_id,initial_body FROM helmet_event_group WHERE group_key=? FOR UPDATE",
-                    (rs,n)->WearableModel.object("id",rs.getString(1),"initial",rs.getString(2)),key);
-            String open=group.getString("id");
-            List<String> existing=jdbc.query("SELECT event_id FROM helmet_event_link WHERE source_type=? AND source_record_id=?",
+            List<String> existing=jdbc.query("SELECT body FROM helmet_event_link WHERE source_type=? AND source_record_id=? FOR UPDATE",
                     (rs,n)->rs.getString(1),event.getString("sourceRecordType"),event.getLong("sourceRecordId"));
-            if(!existing.isEmpty()) { event.put("eventId",existing.get(0));return null; }
-            boolean first=open==null;
-            if(first) {
-                open=event.getString("eventId");
-                if(open==null) open="HE-"+java.util.UUID.randomUUID();
+            if(!existing.isEmpty()) {
+                // A retry (including a pre-upgrade link) must retain its original time, owner and ID.
+                event.clear();
+                event.putAll(JSONObject.parseObject(existing.get(0)));
+                return null;
             }
+            String open=event.getString("eventId");
+            if(open==null) open="HE-"+java.util.UUID.randomUUID();
             event.put("eventId",open);event.put("eventGroupKey",key);
             event.remove("initialReport");
-            if(first) jdbc.update("UPDATE helmet_event_group SET open_event_id=?,initial_body=? WHERE group_key=?",open,event.toJSONString(),key);
-            else event.put("initialReport",JSONObject.parseObject(group.getString("initial")));
+            jdbc.update("UPDATE helmet_event_group SET open_event_id=?,initial_body=? WHERE group_key=?",open,event.toJSONString(),key);
             jdbc.update("INSERT INTO helmet_event_link (event_id,group_key,source_type,source_record_id,device_id,received_at,body) VALUES (?,?,?,?,?,?,?)",
                     open,key,event.getString("sourceRecordType"),event.getLong("sourceRecordId"),
                     event.getString("deviceId"),event.getLongValue("receivedMillis"),event.toJSONString());
             return null;
         });
-    }
-    private static String groupKey(JSONObject event) {
-        com.alibaba.fastjson2.JSONArray key=new com.alibaba.fastjson2.JSONArray();
-        for(String name:new String[]{"deviceId","act","rawType","personId","siteId","areaId","bindingId","bindingStart","bindingEnd"}) key.add(event.getString(name));
-        return org.apache.commons.codec.digest.DigestUtils.sha256Hex(key.toJSONString());
     }
     public List<JSONObject> pending() {
         return jdbc.query("SELECT body FROM helmet_event_link WHERE projected=0 ORDER BY received_at,source_type,source_record_id LIMIT 100",

@@ -211,9 +211,9 @@ public class WearableBusinessStore {
         if(state==null) throw new IllegalArgumentException("缺少业务数据");
         Map<String,JSONObject> previousDevices="guardian".equals(namespace)&&fudaPushCapture!=null
                 ? fudaPushCapture.previousDevices() : Collections.emptyMap();
-        Set<String> previousEventIds="guardian".equals(namespace)
-                ? new HashSet<String>(jdbc.query("SELECT record_key FROM wearable_event WHERE namespace='guardian' AND collection_key='events'",(rs,n)->rs.getString(1)))
-                : Collections.emptySet();
+        // Reuse the rows already read for change detection. Only changed helmet cases need
+        // their previous source list parsed; heartbeats must not rescan alarm history.
+        Map<String,JSONObject> previousEvents=new HashMap<>();
         Set<String> old=new HashSet<String>(jdbc.query("SELECT collection_key FROM wearable_business_document WHERE namespace=?",(rs,n)->rs.getString(1),namespace));
         for(String key:state.keySet()) {
             if(key.length()>64) throw new IllegalArgumentException("业务集合标识过长");
@@ -234,7 +234,7 @@ public class WearableBusinessStore {
             } else if(value instanceof JSONObject) {
                 JSONObject map=(JSONObject)value;for(String id:map.keySet())records.put(id,map.get(id));
             }
-            syncRows(namespace,key,records);
+            syncRows(namespace,key,records,"guardian".equals(namespace)&&"events".equals(key)?previousEvents:null);
             String body="scalar".equals(type) ? encode(namespace,key,"$",JSON.toJSONString(value)) : null;
             jdbc.update("INSERT INTO wearable_business_document (namespace,collection_key,value_type,body) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE value_type=VALUES(value_type),body=VALUES(body)",namespace,key,type,body);
             old.remove(key);
@@ -246,12 +246,13 @@ public class WearableBusinessStore {
         }
         if("guardian".equals(namespace)) {
             syncActions(state);
-            if(alarmJournal!=null) alarmJournal.appendNew(state,previousEventIds,historicalImport);
-            if(fudaPushCapture!=null) fudaPushCapture.saved(state,previousDevices,previousEventIds,historicalImport);
+            List<JSONObject> insertedAlarms=alarmJournal==null?Collections.emptyList()
+                    :alarmJournal.appendNew(state,previousEvents,historicalImport);
+            if(fudaPushCapture!=null) fudaPushCapture.saved(state,previousDevices,insertedAlarms,historicalImport);
         }
     }
 
-    private void syncRows(String namespace,String key,LinkedHashMap<String,Object> rows) {
+    private void syncRows(String namespace,String key,LinkedHashMap<String,Object> rows,Map<String,JSONObject> previousEvents) {
         String table=table(namespace,key);
         Map<String,JSONObject> previous=new HashMap<String,JSONObject>();
         if("locations".equals(key)) {
@@ -269,8 +270,14 @@ public class WearableBusinessStore {
         for(Map.Entry<String,Object> entry:rows.entrySet()) {
             String id=entry.getKey();if(id==null || id.length()>512)throw new IllegalArgumentException("业务记录键无效");
             JSONObject prior=previous.remove(id);String json=JSON.toJSONString(entry.getValue());
-            if(prior!=null && json.equals(decode(namespace,key,id,prior.getString("body"))) && ("locations".equals(key)||prior.getIntValue("order")==order)){order++;continue;}
+            String priorBody=prior==null?null:decode(namespace,key,id,prior.getString("body"));
+            boolean unchanged=json.equals(priorBody);
             JSONObject row=entry.getValue() instanceof JSONObject?(JSONObject)entry.getValue():new JSONObject();
+            if(previousEvents!=null && prior!=null) {
+                boolean compareSources=!unchanged && "direct-helmet".equals(row.getString("protocol")) && row.get("sourceRecords") instanceof JSONArray;
+                previousEvents.put(id,compareSources?JSON.parseObject(priorBody):null);
+            }
+            if(unchanged && ("locations".equals(key)||prior.getIntValue("order")==order)){order++;continue;}
             Long time=observedAt(row);
             jdbc.update("INSERT INTO "+table+" (namespace,collection_key,record_key,record_id,device_id,person_id,site_id,area_id,event_id,source,observed_at,sort_order,body) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE record_id=VALUES(record_id),device_id=VALUES(device_id),person_id=VALUES(person_id),site_id=VALUES(site_id),area_id=VALUES(area_id),event_id=VALUES(event_id),source=VALUES(source),observed_at=VALUES(observed_at),sort_order=VALUES(sort_order),body=VALUES(body)",
                     namespace,key,id,text(row,"id"),"devices".equals(key)?text(row,"id"):first(row,"deviceId","sn"),text(row,"personId"),text(row,"siteId"),text(row,"areaId"),text(row,"eventId"),first(row,"source","protocol"),time,order++,encode(namespace,key,id,json));
@@ -291,7 +298,7 @@ public class WearableBusinessStore {
             }
             if(event.getJSONObject("verification")!=null)actions.put(eventId+":verification",object("eventId",eventId,"kind","verification","value",event.getJSONObject("verification"),"siteId",event.get("siteId"),"deviceId",event.get("deviceId")));
         }
-        syncRows("guardian","$eventActions",actions);
+        syncRows("guardian","$eventActions",actions,null);
     }
 
     /** The caller supplies a stable receipt ID on replay. Equal payloads with different receipts are preserved. */

@@ -37,14 +37,22 @@ class GuardianSplitHelmetBridgeTest {
         rows(master,"devices").getJSONObject(0).put("source","DIRECT_HELMET");assertFalse(bridge.isRegistered("RL-H001"));
         rows(master,"devices").getJSONObject(0).put("source","SPLIT_HELMET");rows(master,"sites").getJSONObject(0).put("enabled",false);assertTrue(bridge.registered().isEmpty());assertTrue(bridge.ownsIdentity("RL-H001"));
     }
-    @Test void durableAlarmDuplicatesAggregateWithoutLosingFallEvidenceAndCloseRawSources(){
+    @Test void onlyReplayOfSameIngressIsDeduplicatedAndEachFallHasItsOwnEvidence(){
         JSONObject first=envelope("ingress-one","sos",object("helmetSn","RL-H001","type","fall","timestamp",1794744000L,"peak",4.8,"ax",1.2,"ay",3.4,"az",4.5));
         bridge.ingest(first);bridge.ingest(first);JSONObject second=copy(first);second.put("ingressId","ingress-two");bridge.ingest(second);
         assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM split_helmet_event",Integer.class));
-        JSONObject event=null;for(Object raw:rows(store.snapshot(),"events")){JSONObject e=(JSONObject)raw;if("split-helmet".equals(e.getString("protocol")))event=e;}
-        assertNotNull(event);assertEquals(2,event.getIntValue("reportCount"));assertEquals("fall",event.getString("rawAlarmType"));assertEquals("2026-11-15T12:00:00Z",event.getString("observedAt"));assertEquals(4.8,event.getJSONObject("rawPayload").getDoubleValue("peak"));assertTrue(journal.pending().isEmpty());
+        List<JSONObject> falls=new ArrayList<>();
+        for(Object raw:rows(store.snapshot(),"events")){JSONObject e=(JSONObject)raw;if("split-helmet".equals(e.getString("protocol")))falls.add(e);}
+        assertEquals(2,falls.size());
+        assertNotEquals(falls.get(0).getString("id"),falls.get(1).getString("id"));
+        for(JSONObject fall:falls){
+            assertEquals(1,fall.getIntValue("reportCount"));assertEquals("fall",fall.getString("rawAlarmType"));
+            assertEquals("2026-11-15T12:00:00Z",fall.getString("observedAt"));assertEquals(4.8,fall.getJSONObject("rawPayload").getDoubleValue("peak"));
+        }
+        assertTrue(journal.pending().isEmpty());
+        JSONObject event=falls.get(0);
         event.put("status","已核验");event.put("version",event.getIntValue("version")+1);event.put("verification",object("submittedAt","2026-11-15T13:00:00Z","actorId","reviewer"));journal.close(event);
-        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM split_helmet_event WHERE handled=1",Integer.class));assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM split_helmet_event WHERE body LIKE '%peak%'",Integer.class));
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM split_helmet_event WHERE handled=1",Integer.class));assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM split_helmet_event WHERE body LIKE '%peak%'",Integer.class));
     }
     @Test void deviceCallEndDoesNotResolveBusinessAlarm(){
         bridge.ingest(envelope("ingress-sos","sosCall",object("helmetSn","RL-H001")));

@@ -93,8 +93,7 @@ public class GuardianIngest {
 
     /** Idempotent projection from a durable immutable envelope, including original ownership. */
     public void projectDirectEvent(JSONObject envelope) {
-        // A later report may reach the file store before the first report's recovery attempt.
-        // Always create the case from its first committed evidence, then append this source.
+        // Only historical, already grouped links carry an initial report during recovery.
         JSONObject initial=envelope.getJSONObject("initialReport");
         if(initial!=null) projectDirectEvent(initial);
         store.update(state -> {
@@ -116,7 +115,8 @@ public class GuardianIngest {
             String type=envelope.getString("rawType");
             Date when=parseTime(split?envelope.getString("observedAt"):envelope.getString("receivedAt"));
             if(when==null)when=parseTime(envelope.getString("receivedAt"));
-            String title=sos?"安全帽发起 SOS":split&&"removal".equals(type)?"分体帽脱帽告警":split&&"fall".equals(type)?"分体帽跌落告警":"安全帽告警"+(type==null?"":"（"+type+"）");
+            String title=sos?"安全帽发起 SOS":!split?directAlarmTitle(type):
+                    "removal".equals(type)?"分体帽脱帽告警":"fall".equals(type)?"分体帽跌落告警":"分体帽告警";
             addEvent(state,h,when,title,
                     sos?"人员求助":"设备通信","helmet-event:"+eventId,type);
             JSONObject event=WearableModel.find(state,"events",eventId);
@@ -357,6 +357,22 @@ public class GuardianIngest {
         });
     }
 
+    // 一体帽 ca_sos 字典。原码单独留存，普通告警 7 和 ca_sip_sos 的处置方式不同。
+    private static String directAlarmTitle(String code) {
+        switch (code == null ? "" : code.trim()) {
+            case "1": return "脱帽报警";
+            case "2": return "离开工作区域告警";
+            case "3": return "温度告警";
+            case "4": return "跌落（撞击）告警";
+            case "5": return "进入禁区告警";
+            case "6": return "静默告警";
+            case "7": return "SOS 告警";
+            case "11": return "近电告警";
+            case "12": return "登高告警";
+            default: return "安全帽告警" + (code == null || code.isEmpty() ? "" : "（" + code + "）");
+        }
+    }
+
     /** Unknown vendor alarm codes remain identifiable without guessing their safety meaning. */
     public void directAlarm(final String deviceId, final String rawType, final String timestamp) {
         store.update(state -> {
@@ -365,7 +381,7 @@ public class GuardianIngest {
             Date when = parseTime(timestamp);
             if (when == null) when = new Date();
             String code = rawType == null ? "" : rawType.substring(0, Math.min(64, rawType.length()));
-            addEvent(state, helmet, when, "安全帽告警" + (code.isEmpty() ? "" : "（" + code + "）"),
+            addEvent(state, helmet, when, directAlarmTitle(code),
                     "设备通信", timestamp == null ? null : deviceId + ":alarm:" + code + ":" + timestamp, code);
             return true;
         });

@@ -1179,7 +1179,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "Opaque stable business-event ID, not necessarily UUID. Deduplicate by (sourcePlatform,eventId)."
+            "description": "Opaque stable alarm report ID, up to 128 characters. Deduplicate by (sourcePlatform,eventId). Different reports can share a device, type and internal review case."
           },
           "occurredAt": {
             "type": [
@@ -1426,7 +1426,7 @@
           "positionAgeSeconds"
         ],
         "additionalProperties": false,
-        "description": "Original first-occurrence evidence is immutable; business processing, claim or verification is not an alarm clear. Mapping revision 2.0.3 classifies 12 confirmed direct-device codes. All other vendor codes, including 17/18/20/21/22, remain UNKNOWN without adding a dictionary name. Querying retained history applies the current classification without rewriting source data, event IDs or cursors. Existing push envelopes retain their captured classification; new captures use the new mapping. Unrecoverable historical times may be null. Deployment and physical device acceptance are separate from this implementation contract.",
+        "description": "Each newly recorded device alarm, including a repeat on an open case, has its own ID and observation time. Reprocessing the same source record, claiming or verifying a case creates no new alarm. Previously merged history is not expanded. Mapping revision 2.0.3 classifies 12 confirmed direct-device codes. Independent device SOS reports are also recognized. Other vendor codes, including 17/18/20/21/22, remain UNKNOWN without adding a dictionary name. Querying retained history applies the current classification without rewriting source data, event IDs or cursors. Existing push envelopes retain their captured classification. Unrecoverable historical times may be null.",
         "allOf": [
           {
             "if": {

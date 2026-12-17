@@ -2,7 +2,10 @@ package com.ruoyi.guardian;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.ruoyi.fuda.FudaMapping;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -16,6 +19,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.ruoyi.guardian.WearableModel.object;
+import static com.ruoyi.guardian.WearableModel.copy;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FudaAlarmJournalTest {
@@ -83,6 +87,176 @@ class FudaAlarmJournalTest {
             assertFalse(exported.contains(secret));
         assertEquals("unknown-77", original.getJSONObject("rawEvent").getString("rawAlarmType"));
         assertEquals("RD-D1+", original.getString("deviceModel"));
+    }
+
+    @Test void historicalMergedReportsStayAtTheOldCursorWhileNewEvidenceCommitsExactlyOnce() {
+        JdbcTemplate jdbc = database();
+        HelmetBusinessJournal helmets = new HelmetBusinessJournal(jdbc);
+        JSONObject first = helmetEnvelope("HE-open", "2026-11-04T03:55:49Z", "1");
+        JSONObject prior = helmetEnvelope("HE-open", "2026-11-05T04:00:00Z", "1");
+        first.put("sourceRecordId", 31L); prior.put("sourceRecordId", 32L);
+        helmets.event(first); insertLegacyRepeat(jdbc, first, prior);
+        JSONObject old = event("HE-open", false, first.getString("receivedAt"));
+        old.putAll(object("status", "待认领", "rawAlarmType", "1", "sourceRecordType", "real_time_alarm",
+                "sourceRecordId", 31L, "eventGroupKey", first.getString("eventGroupKey"), "reportCount", 2,
+                "lastReportedAt", prior.getString("receivedAt"), "sourceRecords", JSONArray.of(source(first), source(prior))));
+        JSONObject history = empty();
+        history.getJSONArray("events").add(old);
+        new WearableBusinessStore(jdbc).load("guardian", null, () -> history);
+        WearableBusinessStore store = new WearableBusinessStore(jdbc);
+        FudaAlarmJournal journal = new FudaAlarmJournal(jdbc);
+        FudaAlarmJournal.AlarmPage baseline = journal.scan(0, 10, both());
+        assertEquals(1, baseline.items.size(), "deployment must not replay the old merged notifications");
+        assertEquals("HE-open", baseline.items.get(0).getString("eventId"));
+
+        JSONObject next = helmetEnvelope("HE-open", "2026-12-16T07:57:04Z", "1");
+        next.put("sourceRecordId", 33L);
+        insertLegacyRepeat(jdbc, first, next);
+        WearableBusinessStore.Snapshot s = store.read("guardian");
+        JSONObject current = s.state.getJSONArray("events").getJSONObject(0);
+        current.put("status", "处理中");
+        long revision = store.save("guardian", s.revision, s.state, null);
+        assertTrue(journal.scan(baseline.nextSequence, 10, both()).items.isEmpty(),
+                "an unrelated change before projection must not publish raw, unprojected links");
+
+        current.getJSONArray("sourceRecords").add(source(next));
+        current.put("reportCount", 3);
+        current.put("lastReportedAt", next.getString("receivedAt"));
+        assertThrows(IllegalStateException.class, () -> store.save("guardian", revision, s.state,
+                () -> { throw new IllegalStateException("rollback after repeated report"); }));
+        assertEquals(baseline.nextSequence, journal.highWatermark());
+        assertEquals(2, store.read("guardian").state.getJSONArray("events").getJSONObject(0).getIntValue("reportCount"));
+        long updated = store.save("guardian", revision, s.state, null);
+        FudaAlarmJournal.AlarmPage after = journal.scan(baseline.nextSequence, 10, both());
+        assertEquals(1, after.items.size());
+        JSONObject repeated = after.items.get(0);
+        assertNotEquals("HE-open", repeated.getString("eventId"));
+        assertEquals(next.getString("receivedAt"), repeated.getString("receivedAt"));
+        assertFalse(repeated.toJSONString().contains("private-envelope"));
+        current.put("status", "已核验");
+        current.put("verification", object("description", "review only"));
+        store.save("guardian", updated, s.state, null);
+        new WearableBusinessStore(jdbc);
+        assertEquals(after.nextSequence, journal.highWatermark());
+        assertEquals(after.items, journal.scan(baseline.nextSequence, 10, both()).items);
+        assertEquals(baseline.items.get(0), journal.scan(0, 1, both()).items.get(0));
+    }
+
+    // Recreate the historical multi-source rows explicitly. New admissions are independent.
+    private void insertLegacyRepeat(JdbcTemplate jdbc, JSONObject first, JSONObject repeat) {
+        JSONObject stored = copy(repeat);
+        stored.put("initialReport", copy(first));
+        stored.put("eventGroupKey", first.get("eventGroupKey"));
+        insertHelmetEnvelope(jdbc, stored, stored.getLongValue("sourceRecordId"));
+    }
+
+    private static JSONObject source(JSONObject envelope) {
+        return object("type", envelope.get("sourceRecordType"), "id", envelope.get("sourceRecordId"),
+                "receivedAt", envelope.get("receivedAt"));
+    }
+
+    @Test void mergedBatchUsesOnlyItsOwnSourceEvidenceAndNeverBorrowsTheInitialFix() {
+        JdbcTemplate jdbc = database();
+        WearableBusinessStore store = new WearableBusinessStore(jdbc);
+        store.load("guardian", null, this::empty);
+        HelmetBusinessJournal helmets = new HelmetBusinessJournal(jdbc);
+        FudaAlarmJournal journal = new FudaAlarmJournal(jdbc);
+        JSONObject first = helmetEnvelope("HE-batch", "2026-12-16T07:57:01Z", "1");
+        first.put("sourceRecordId", 101L);
+        helmets.event(first);
+        JSONObject open = event("HE-batch", false, first.getString("receivedAt"));
+        open.putAll(object("status", "待认领", "rawAlarmType", "1", "sourceRecordType", "real_time_alarm",
+                "sourceRecordId", 101L, "eventGroupKey", first.get("eventGroupKey"), "reportCount", 1,
+                "sourceRecords", JSONArray.of(source(first)), "locationLng", "110.25", "locationLat", "30.25",
+                "locationReportedAt", first.get("receivedAt"), "coordinateSystem", "GCJ02", "locationQuality", "valid"));
+        append(store, open);
+        FudaAlarmJournal.AlarmPage baseline = journal.scan(0, 10, both());
+        assertNotNull(FudaMapping.alarm("test", baseline.items.get(0)).get("position"));
+
+        JSONObject withoutFix = helmetEnvelope("HE-batch", "2026-12-16T07:57:02Z", "1");
+        withoutFix.put("sourceRecordId", 102L);
+        for (String field : Arrays.asList("longitude", "latitude", "locationReportedAt", "coordinateSystem", "locationQuality")) {
+            withoutFix.remove(field);
+            withoutFix.getJSONObject("device").remove(field);
+        }
+        insertLegacyRepeat(jdbc, first, withoutFix);
+        JSONObject withFix = helmetEnvelope("HE-batch", "2026-12-16T07:57:03Z", "1");
+        withFix.put("sourceRecordId", 103L);
+        withFix.put("longitude", "111.75");
+        withFix.getJSONObject("device").put("longitude", "111.75");
+        insertLegacyRepeat(jdbc, first, withFix);
+
+        // Both foreign links are real repeat envelopes, not first reports rejected by default.
+        JSONObject otherCase = helmetEnvelope("HE-other", "2026-12-16T07:57:04Z", "6");
+        otherCase.put("sourceRecordId", 104L);
+        helmets.event(otherCase);
+        JSONObject otherStart = copy(otherCase);
+        otherCase.put("sourceRecordId", 105L);
+        insertLegacyRepeat(jdbc, otherStart, otherCase);
+        JSONObject otherDevice = helmetEnvelope("HE-batch", "2026-12-16T07:57:05Z", "1");
+        otherDevice.put("deviceId", "another-helmet");
+        otherDevice.getJSONObject("device").putAll(object("id", "another-helmet", "deviceNumber", "H-OTHER"));
+        otherDevice.put("sourceRecordId", 106L);
+        JSONObject otherDeviceStart = copy(otherDevice);
+        otherDevice.put("sourceRecordId", 107L);
+        insertLegacyRepeat(jdbc, otherDeviceStart, otherDevice);
+
+        WearableBusinessStore.Snapshot current = store.read("guardian");
+        JSONObject stored = current.state.getJSONArray("events").getJSONObject(0);
+        JSONArray sources = stored.getJSONArray("sourceRecords");
+        sources.addAll(Arrays.asList(source(otherCase), source(withoutFix), source(first), source(otherDevice),
+                source(withoutFix), source(withFix), object("type", "real_time_alarm", "id", 999L)));
+        stored.put("reportCount", sources.size());
+        long revision = store.save("guardian", current.revision, current.state, null);
+        FudaAlarmJournal.AlarmPage delta = journal.scan(baseline.nextSequence, 10, both());
+        assertEquals(2, delta.items.size());
+        assertEquals(baseline.nextSequence + 2, journal.highWatermark(), "foreign sources cannot leak into any scope");
+        JSONObject second = FudaMapping.alarm("test", delta.items.get(0));
+        JSONObject third = FudaMapping.alarm("test", delta.items.get(1));
+        assertEquals("2026-12-16T07:57:02.000Z", second.getString("occurredAt"));
+        assertEquals(second.getString("occurredAt"), second.getString("receivedAt"));
+        assertNull(second.get("position"));
+        assertEquals("NONE", second.getString("positionSource"));
+        assertEquals("2026-12-16T07:57:03.000Z", third.getString("occurredAt"));
+        assertEquals(111.75, third.getJSONObject("position").getDoubleValue("longitude"), 0.000001);
+        assertNotEquals(second.get("eventId"), third.get("eventId"));
+        for (JSONObject item : delta.items) {
+            assertEquals("H-LOGIN", item.getString("deviceId"));
+            assertFalse(item.toJSONString().contains("private-envelope"));
+            assertFalse(item.toJSONString().contains("initialReport"));
+        }
+        Collections.reverse(sources);
+        store.save("guardian", revision, current.state, null);
+        assertTrue(journal.scan(delta.nextSequence, 10, both()).items.isEmpty());
+        assertEquals(delta.items, journal.scan(baseline.nextSequence, 10, both()).items);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "0,true,SOS", "7,false,SOS", "2,false,AREA_EXIT", "3,false,TEMPERATURE_HIGH",
+            "4,false,FALL_OR_IMPACT", "5,false,RESTRICTED_AREA_ENTRY", "6,false,IMMOBILITY",
+            "11,false,ELECTRIC_PROXIMITY", "12,false,HEIGHT_EXCEEDED", "27,false,BOTH_HOOKS_DETACHED",
+            "44,false,SINGLE_HOOK_DETACHED", "46,false,LOW_ANCHOR", "999,false,UNKNOWN"
+    })
+    void beltKeepsDistinctDeviceTimesButIgnoresTheSameAlarmRetransmission(String raw, boolean sos, String type) {
+        JdbcTemplate jdbc = database();
+        WearableBusinessStore store = new WearableBusinessStore(jdbc);
+        JSONObject state = empty();
+        state.getJSONArray("devices").getJSONObject(1).put("active", true);
+        store.load("guardian", null, () -> state);
+        FudaAlarmJournal journal = new FudaAlarmJournal(jdbc);
+        String first = "2026-12-16T07:55:01Z", second = "2026-12-16T07:57:04Z";
+        for (String at : Arrays.asList(first, second, second)) {
+            WearableBusinessStore.Snapshot s = store.read("guardian");
+            GuardianIngest.directBeltAlarm(s.state, "belt-internal", raw, at, sos);
+            store.save("guardian", s.revision, s.state, null);
+        }
+        List<JSONObject> items = journal.scan(0, 10, Collections.singleton(BELT_KEY)).items;
+        assertEquals(2, items.size());
+        assertNotEquals(items.get(0).getString("eventId"), items.get(1).getString("eventId"));
+        assertEquals(first, items.get(0).getString("occurredAt"));
+        assertEquals(second, items.get(1).getString("occurredAt"));
+        for (JSONObject row : items) assertEquals(type, FudaMapping.alarm("test", row).getString("alarmType"));
     }
 
     @Test void lateOlderAlarmArrivesAfterTheAlreadyReturnedCursor() {
@@ -226,11 +400,11 @@ class FudaAlarmJournalTest {
         JSONObject state = empty();
         state.getJSONArray("events").add(event("Opaque-ID", false, "2026-10-27T02:01:00Z"));
         state.getJSONArray("events").add(event("opaque-id", false, "2026-10-27T02:01:00Z"));
-        transaction(jdbc).execute(status -> { journal.appendNew(state, Collections.emptySet(), false); return null; });
+        transaction(jdbc).execute(status -> { journal.appendNew(state, Collections.emptyMap(), false); return null; });
         assertEquals(3, journal.highWatermark());
         List<JSONObject> items = journal.scan(1, 10, Collections.singleton(HELMET_KEY)).items;
         assertEquals("Opaque-ID", items.get(0).getString("eventId")); assertEquals("opaque-id", items.get(1).getString("eventId"));
-        transaction(jdbc).execute(status -> { journal.appendNew(state, Collections.emptySet(), false); return null; });
+        transaction(jdbc).execute(status -> { journal.appendNew(state, Collections.emptyMap(), false); return null; });
         assertEquals(3, journal.highWatermark());
     }
 
@@ -271,11 +445,11 @@ class FudaAlarmJournalTest {
         ExecutorService workers = Executors.newFixedThreadPool(2);
         try {
             Future<?> one = workers.submit(() -> transaction(jdbc).execute(status -> {
-                firstJournal.appendNew(first, Collections.emptySet(), false); allocatedFirst.countDown(); await(releaseFirst); return null;
+                firstJournal.appendNew(first, Collections.emptyMap(), false); allocatedFirst.countDown(); await(releaseFirst); return null;
             }));
             assertTrue(allocatedFirst.await(5, TimeUnit.SECONDS));
             Future<?> two = workers.submit(() -> transaction(jdbc).execute(status -> {
-                enteredSecond.countDown(); secondJournal.appendNew(second, Collections.emptySet(), false);
+                enteredSecond.countDown(); secondJournal.appendNew(second, Collections.emptyMap(), false);
                 allocatedSecond.countDown(); await(releaseSecond); return null;
             }));
             assertTrue(enteredSecond.await(5, TimeUnit.SECONDS));
@@ -299,11 +473,11 @@ class FudaAlarmJournalTest {
         ExecutorService workers = Executors.newFixedThreadPool(2);
         try {
             Future<?> first = workers.submit(() -> transaction(jdbc).execute(status -> {
-                one.appendNew(state, Collections.emptySet(), false); written.countDown(); await(release); return null;
+                one.appendNew(state, Collections.emptyMap(), false); written.countDown(); await(release); return null;
             }));
             assertTrue(written.await(5, TimeUnit.SECONDS));
             Future<?> duplicate = workers.submit(() -> transaction(jdbc).execute(status -> {
-                secondStarted.countDown(); two.appendNew(state, Collections.emptySet(), false); return null;
+                secondStarted.countDown(); two.appendNew(state, Collections.emptyMap(), false); return null;
             }));
             assertTrue(secondStarted.await(5, TimeUnit.SECONDS)); release.countDown();
             first.get(5, TimeUnit.SECONDS); duplicate.get(5, TimeUnit.SECONDS);

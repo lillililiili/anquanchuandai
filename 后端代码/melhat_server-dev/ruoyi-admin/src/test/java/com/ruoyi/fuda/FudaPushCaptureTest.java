@@ -2,6 +2,10 @@ package com.ruoyi.fuda;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.ruoyi.guardian.GuardianHatArchive;
+import com.ruoyi.guardian.GuardianIngest;
+import com.ruoyi.guardian.GuardianStore;
+import com.ruoyi.guardian.HelmetBusinessJournal;
 import com.ruoyi.guardian.WearableBusinessStore;
 import com.ruoyi.melhat.direct.DirectHelmetProperties;
 import com.ruoyi.melhat.belt.DirectBeltProperties;
@@ -12,6 +16,7 @@ import java.time.*;
 import java.util.*;
 import static com.ruoyi.fuda.FudaMapping.object;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 class FudaPushCaptureTest {
     final Clock clock = Clock.fixed(Instant.parse("2026-11-02T12:00:00Z"), ZoneOffset.UTC);
@@ -83,6 +88,89 @@ class FudaPushCaptureTest {
                 "rawAlarmType","6","sourceKey","b:belt:alarm:6:"+clock.instant(),
                 "createdAt",clock.instant().toString(),"title","安全带告警（6）","type","设备通信");
     }
+    private JSONObject helmetReport(long recordId, boolean sos, Instant received) {
+        return object("deviceId","h","device",device("h","H","DIRECT_HELMET"),
+                "act",sos ? "ca_sip_sos" : "ca_sos","rawType",sos ? "0" : "1",
+                "sourceRecordType",sos ? "sos_alarm_record" : "real_time_alarm","sourceRecordId",recordId,
+                "receivedAt",received.toString(),"receivedMillis",received.toEpochMilli());
+    }
+    @Test void repeatedRemovalAndSosEachPushTheirOwnJournalEntryWhileBusinessCasesStayOpen() {
+        HelmetBusinessJournal source = new HelmetBusinessJournal(jdbc);
+        GuardianStore guardian = new GuardianStore(mock(GuardianHatArchive.class), store);
+        GuardianIngest ingest = new GuardianIngest(guardian);
+        for (boolean sos : new boolean[]{false, true}) {
+            int offset = bodies().size();
+            JSONObject first = helmetReport(101, sos, clock.instant());
+            source.event(first);
+            ingest.projectDirectEvent(first);
+            String original = jdbc.queryForObject("SELECT body FROM fuda_push_outbox ORDER BY sequence DESC LIMIT 1", String.class);
+
+            JSONObject repeat = helmetReport(102, sos, clock.instant().plusSeconds(90));
+            source.event(repeat);
+            assertNotEquals(first.getString("eventId"), repeat.getString("eventId"));
+            ingest.projectDirectEvent(repeat);
+            ingest.projectDirectEvent(repeat);
+            List<JSONObject> pushes = bodies();
+            assertEquals(offset + 2, pushes.size(), "two source observations, no extra delivery for replay");
+            JSONObject a = pushes.get(offset), b = pushes.get(offset + 1);
+            assertNotEquals(a.getString("eventId"), b.getString("eventId"));
+            assertEquals(first.getString("eventId"), a.getJSONObject("data").getString("eventId"));
+            assertNotEquals(a.getJSONObject("data").getString("eventId"), b.getJSONObject("data").getString("eventId"));
+            List<JSONObject> journal = jdbc.query("SELECT body FROM fuda_alarm_journal ORDER BY export_sequence",
+                    (rs,n) -> JSONObject.parseObject(rs.getString(1)));
+            assertEquals(pushes.size(), journal.size());
+            for (int i = offset; i < pushes.size(); i++) {
+                JSONObject push = pushes.get(i), data = push.getJSONObject("data");
+                assertEquals("ALARM", push.getString("eventType"));
+                assertEquals(sos ? "SOS" : "HELMET_REMOVED", data.getString("alarmType"));
+                assertEquals(sos ? "0" : "1", data.getString("rawAlarmType"));
+                assertEquals(clock.instant().plusSeconds(i == offset ? 0 : 90), Instant.parse(push.getString("occurredAt")));
+                assertEquals(push.getString("occurredAt"), data.getString("receivedAt"));
+                assertEquals(FudaMapping.alarm(query.getSourcePlatform(), journal.get(i)), data);
+            }
+            assertEquals(original, jdbc.queryForObject("SELECT body FROM fuda_push_outbox WHERE event_id=?", String.class, a.getString("eventId")));
+        }
+        JSONArray cases = store.read("guardian").state.getJSONArray("events");
+        assertEquals(4, cases.size());
+        for (Object raw : cases) {
+            JSONObject event = (JSONObject) raw;
+            assertEquals(1, event.getIntValue("reportCount"));
+            assertEquals("待认领", event.getString("status"));
+        }
+        List<JSONObject> frozen = bodies();
+        guardian.update(state -> {
+            state.getJSONArray("events").getJSONObject(0).put("status","处理中");
+            return true;
+        });
+        assertEquals(frozen, bodies(), "processing an existing case cannot enqueue another alarm");
+    }
+    @Test void enablingPushAfterFirstReportOnlyCapturesTheNewCase() {
+        HelmetBusinessJournal source = new HelmetBusinessJournal(jdbc);
+        GuardianIngest ingest = new GuardianIngest(new GuardianStore(mock(GuardianHatArchive.class), store));
+        properties.setEnabled(false);
+        JSONObject first = helmetReport(1, false, clock.instant());
+        source.event(first);
+        ingest.projectDirectEvent(first);
+        assertTrue(bodies().isEmpty());
+        properties.setEnabled(true);
+        JSONObject repeat = helmetReport(2, false, clock.instant().plusSeconds(30));
+        source.event(repeat);
+        org.springframework.transaction.support.TransactionTemplate tx = new org.springframework.transaction.support.TransactionTemplate(
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbc.getDataSource()));
+        assertThrows(IllegalStateException.class, () -> tx.execute(s -> {
+            ingest.projectDirectEvent(repeat);
+            assertEquals(1, bodies().size());
+            throw new IllegalStateException("roll back the second observation");
+        }));
+        assertTrue(bodies().isEmpty());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM fuda_alarm_journal", Integer.class));
+        ingest.projectDirectEvent(repeat);
+        assertEquals(1, bodies().size());
+        JSONObject latest = JSONObject.parseObject(jdbc.queryForObject(
+                "SELECT body FROM fuda_alarm_journal ORDER BY export_sequence DESC LIMIT 1", String.class));
+        assertNotEquals(first.getString("eventId"), latest.getString("eventId"));
+        assertEquals(FudaMapping.alarm(query.getSourcePlatform(),latest), bodies().get(0).getJSONObject("data"));
+    }
     @Test void configuredBeltAlarmKeepsUnknownEvenWhenJournalOmitsItsFeatureMarker() {
         WearableBusinessStore.Snapshot current=store.read("guardian");
         JSONObject event=mappedAlarmEvent("configured-alarm");
@@ -140,7 +228,7 @@ class FudaPushCaptureTest {
         properties.setEnabled(true);
 
         // Even if capture sees the same event again, deduplication must retain the exact old payload.
-        tx.execute(s->{capture.saved(current.state,Collections.emptyMap(),Collections.emptySet(),false);return null;});
+        tx.execute(s->{capture.saved(current.state,Collections.emptyMap(),Collections.singletonList(row),false);return null;});
         assertEquals(1,bodies().size());assertEquals(frozen,jdbc.queryForObject("SELECT body FROM fuda_push_outbox",String.class));
         FudaPushOutbox restarted=new FudaPushOutbox(jdbc);
         FudaPushOutbox.Delivery delivery=restarted.claim(properties.getDestinationId(),clock.millis(),30000);

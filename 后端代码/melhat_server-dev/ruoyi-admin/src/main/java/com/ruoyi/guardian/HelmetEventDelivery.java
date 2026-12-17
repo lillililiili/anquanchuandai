@@ -37,12 +37,12 @@ public class HelmetEventDelivery {
     }
     /** Called under the lifecycle lock before accepting a new alarm. Fail closed on sync failure. */
     public void reconcileVerifiedBeforeAdmission() {
-        java.util.List<String> open=journal.openEventIds();
+        java.util.Set<String> open=new java.util.HashSet<>(journal.openEventIds());
         if(open.isEmpty()) return;
         JSONObject state=store.snapshot();
-        for(String id:open) {
-            JSONObject event=WearableModel.find(state,"events",id);
-            if(event!=null) journal.close(event);
+        for(Object raw:WearableModel.rows(state,"events")) {
+            JSONObject event=(JSONObject)raw;
+            if(open.contains(event.getString("id")) && "已核验".equals(event.getString("status"))) journal.close(event);
         }
     }
     private void warn() { org.slf4j.LoggerFactory.getLogger(getClass()).warn("安全帽事件同步暂未完成，将自动重试"); }

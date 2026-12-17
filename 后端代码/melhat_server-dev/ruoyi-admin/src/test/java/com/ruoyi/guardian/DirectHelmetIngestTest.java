@@ -144,6 +144,18 @@ class DirectHelmetIngestTest {
         assertThrows(IllegalArgumentException.class,()->GuardianValidator.check(snapshot));
     }
 
+    @Test void directHelmetAlarmGetsASpecificTitleAndKeepsItsRawCodeAndWorkflow() {
+        JSONObject receipt=ingest.captureDirect("RL-H001");
+        receipt.putAll(object("eventId","HE-removal","deviceId","RL-H001","act","ca_sos","rawType","1",
+                "sourceRecordType","real_time_alarm","sourceRecordId",1,"receivedAt","2026-12-16T08:34:59Z"));
+        ingest.projectDirectEvent(receipt);
+        JSONObject event=find(store.snapshot(),"events","HE-removal");
+        assertEquals("脱帽报警",event.getString("title"));
+        assertEquals("1",event.getString("rawAlarmType"));
+        assertEquals("设备通信",event.getString("type"));
+        assertEquals("检测到脱帽报警",event.getJSONArray("timeline").getJSONObject(0).getString("text"));
+    }
+
     @Test void repeatedSourceRetriesIncrementOnlyOnceAndKeepTheInitialEvidenceAndOwner() {
         JSONObject first=ingest.captureDirect("RL-H001");
         first.putAll(object("eventId","HE-repeat","deviceId","RL-H001","act","ca_sos","rawType","77",
