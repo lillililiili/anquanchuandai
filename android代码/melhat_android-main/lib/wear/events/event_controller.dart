@@ -73,6 +73,7 @@ class EventController extends ChangeNotifier {
 
   EventFilters filters = const EventFilters();
   List<WearEvent> records = const [];
+  List<String> alarmTypes = const [];
   List<EventAction> actions = const [];
   List<DutyOperator> operators = const [];
   List<WorkTaskCandidate> taskCandidates = const [];
@@ -199,6 +200,7 @@ class EventController extends ChangeNotifier {
     _store = store;
     filters = const EventFilters();
     records = const [];
+    alarmTypes = const [];
     loadingMore = false;
     loadMoreError = null;
     _endReached = false;
@@ -237,6 +239,7 @@ class EventController extends ChangeNotifier {
       var reachedEnd = false;
       var loadedPage = 1;
       var latestTotal = 0;
+      var types = const <String>[];
       for (var number = 1; number <= targetPage; number++) {
         final page = await gateway.fetchPage(
           requestedFilters,
@@ -249,6 +252,7 @@ class EventController extends ChangeNotifier {
         }
         loadedPage = page.current;
         latestTotal = page.total;
+        types = page.alarmTypes;
         reachedEnd =
             page.records.isEmpty ||
             page.current < number ||
@@ -256,6 +260,7 @@ class EventController extends ChangeNotifier {
         if (reachedEnd) break;
       }
       records = rows.values.toList();
+      alarmTypes = types;
       total = latestTotal;
       this.current = loadedPage;
       _endReached = reachedEnd;
@@ -309,6 +314,7 @@ class EventController extends ChangeNotifier {
         rows[event.id] = event;
       }
       records = rows.values.toList();
+      alarmTypes = page.alarmTypes;
       total = page.total;
       _endReached =
           page.records.isEmpty ||

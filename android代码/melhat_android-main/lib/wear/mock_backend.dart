@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import 'data.dart';
+import 'events/alarm_presentation.dart';
 import 'person_duty_status.dart';
 
 /// In-memory transport. Every request ends here, including unsupported paths.
@@ -338,18 +339,7 @@ class MockBackend implements HttpClientAdapter {
       (event['taskId'] == task['id'] &&
           event['source'] != 'manual_sos' &&
           jsonList(task['members']).any((m) => m['personId'] == _personId));
-  List<JsonMap> get _visibleEvents {
-    final rows = events.where(_canReadEvent).toList();
-    int priority(JsonMap e) =>
-        e['type'] == 'sos' && e['status'] != 'verified' ? 0 : 1;
-    rows.sort((a, b) {
-      final group = priority(a).compareTo(priority(b));
-      return group != 0
-          ? group
-          : idOf(b['occurredAt']).compareTo(idOf(a['occurredAt']));
-    });
-    return rows;
-  }
+  List<JsonMap> get _visibleEvents => newestAlarms(events.where(_canReadEvent));
 
   ResponseBody forbidden() => reply(null, code: 403, msg: '当前模拟账号无此操作或数据权限');
   ResponseBody invalid(String msg) => reply(null, code: 400, msg: msg);

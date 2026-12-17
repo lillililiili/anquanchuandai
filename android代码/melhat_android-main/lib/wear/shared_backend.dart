@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'api.dart' show WearApiException, StaleSessionException;
 import 'data.dart';
+import 'events/alarm_presentation.dart';
 import 'shared_models.dart';
 import 'person_equipment_context.dart';
 import 'work_business.dart';
@@ -139,6 +140,8 @@ class SharedBackend {
       ? {for (final f in data.fields) f.key: f.value}
       : jsonMap(data);
   bool _eventMatches(JsonMap e, JsonMap q) {
+    final label = idOf(q['alarmName']);
+    if (label.isNotEmpty && label != alarmTypeLabel(e)) return false;
     for (final key in [
       'type',
       'personId',
@@ -284,15 +287,7 @@ class SharedBackend {
     if (write) throw const WearApiException(403, '此功能为只读，或尚未开放');
 
     final model = await context();
-    final events = model.rows('events').map(model.event).toList()
-      ..sort((a, b) {
-        int priority(JsonMap e) =>
-            e['type'] == 'sos' && e['status'] != 'verified' ? 0 : 1;
-        final p = priority(a).compareTo(priority(b));
-        return p != 0
-            ? p
-            : idOf(b['occurredAt']).compareTo(idOf(a['occurredAt']));
-      });
+    late final events = newestAlarms(model.rows('events').map(model.event));
     if (path == '/api/v1/duty/summary') {
       return {
         'unclaimed': events.where((e) => e['status'] == 'open').length,
@@ -415,10 +410,23 @@ class SharedBackend {
       }
     }
     if (path == '/api/v1/events') {
-      return _page(events.where((e) => _eventMatches(e, q)).toList(), q);
+      // Use the same authorized snapshot as the list, including later pages.
+      return {
+        ..._page(events.where((e) => _eventMatches(e, q)).toList(), q),
+        'alarmTypes': events
+            .map(alarmTypeLabel)
+            .where((v) => v.isNotEmpty)
+            .toSet()
+            .toList(),
+      };
     }
     if (path == '/api/v1/events/inbox/count') {
-      return {'count': events.where((e) => e['status'] != 'verified').length};
+      return {
+        'count': model
+            .rows('events')
+            .where((e) => e['status'] != '已核验' && e['status'] != 'verified')
+            .length,
+      };
     }
     if (path == '/api/v1/events/filter-options') {
       return [
@@ -435,12 +443,19 @@ class SharedBackend {
       final e = _required(model.find('events', parts[4]));
       if (parts.length == 5) return model.event(e);
       if (parts.last == 'actions') {
+        final title = alarmTitle(e);
+        Object? action(JsonMap item) =>
+            title != null &&
+                title != e['title'] &&
+                item['text'] == '检测到${e['title']}'
+            ? '检测到$title'
+            : item['text'];
         return [
           for (final (i, t) in jsonList(e['timeline']).indexed)
             {
               'id': '${e['id']}-$i',
-              'action': t['text'],
-              'reason': t['text'],
+              'action': action(t),
+              'reason': action(t),
               'actor': t['actorName'] ?? '历史记录',
               'createTime': t['time'],
             },

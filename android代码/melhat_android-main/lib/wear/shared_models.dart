@@ -1,5 +1,5 @@
 import 'data.dart';
-import 'belt_alarm_names.dart';
+import 'events/alarm_presentation.dart';
 import 'demo_visibility.dart';
 import 'device_features.dart';
 import 'person_duty_status.dart';
@@ -402,15 +402,16 @@ class SharedModels {
       e['assistance'] ?? jsonMap(state['assistance'])[idOf(e['id'])],
     );
     final snapshot = jsonMap(e['snapshot']);
-    final alarmTitle = beltAlarmTitle(e);
+    final title = alarmTitle(e);
+    final occurredAt = alarmOccurredAt(e);
     return {
       ...e,
-      'title': alarmTitle,
+      'title': title,
       'type': eventTypes[e['type']] ?? e['type'],
       'status': statuses[e['status']] ?? e['status'],
       'severity': e['type'] == '人员求助' ? 'emergency' : 'abnormal',
-      'occurredAt': e['createdAt'] ?? '${e['date']}T${e['time']}+08:00',
-      'receivedAt': e['createdAt'] ?? '${e['date']}T${e['time']}+08:00',
+      'occurredAt': occurredAt,
+      'receivedAt': e['receivedAt'] ?? e['createdAt'] ?? occurredAt,
       'personName':
           snapshot['personName'] ?? find('people', e['personId'])['name'],
       'personCode': find('people', e['personId'])['code'] ?? e['personId'],
@@ -431,8 +432,10 @@ class SharedModels {
           ? ''
           : 'not_synced',
       'alarmCode': eventTypes[e['type']] ?? e['type'],
-      'alarmName': alarmTitle,
-      'alarmDescription': e['description'] ?? alarmTitle,
+      'alarmName': title,
+      'alarmDescription': e['description'] == e['title']
+          ? title
+          : e['description'] ?? title,
       'location': e['locationDescription'],
       'locationQuality': e['locationQuality'] ?? 'unknown',
       'coordinateSystem': e['coordinateSystem'] ?? 'UNKNOWN',

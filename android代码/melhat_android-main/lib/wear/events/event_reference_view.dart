@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:flutter/material.dart';
 import '../core.dart';
 import '../mock_media.dart';
+import 'alarm_presentation.dart';
 import 'event_controller.dart';
 import 'event_models.dart';
 import 'event_location_card.dart';
@@ -376,7 +377,7 @@ class _EventReferenceViewState extends State<EventReferenceView> {
             Text(description),
           ],
           const Divider(height: 20),
-          _fact('发生时间', formatTime(e.occurredAt)),
+          _fact('发生时间', alarmTimeLabel(e.occurredAt)),
           _fact(
             '相关人员',
             textOf(

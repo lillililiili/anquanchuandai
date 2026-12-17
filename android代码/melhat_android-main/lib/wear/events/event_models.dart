@@ -648,9 +648,11 @@ class EventPageData {
     required this.total,
     required this.current,
     required this.size,
+    this.alarmTypes = const [],
   });
 
   final List<WearEvent> records;
+  final List<String> alarmTypes;
   final int total;
   final int current;
   final int size;

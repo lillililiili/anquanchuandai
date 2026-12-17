@@ -27,6 +27,7 @@ class ApiEventGateway implements EventGateway {
           filters.taskId.isNotEmpty &&
           filters.severity.isEmpty &&
           filters.alarmCode.isEmpty &&
+          filters.alarmLabel.isEmpty &&
           statuses.isEmpty &&
           filters.types.isEmpty &&
           filters.alarmCodes.isEmpty &&
@@ -58,33 +59,43 @@ class ApiEventGateway implements EventGateway {
         );
       }
 
-      final page = await api.page(
-        '/api/v1/events',
-        current: current,
-        size: size,
-        query: {
-          if (statuses.isNotEmpty) 'statuses': statuses.join(','),
-          if (filters.types.isNotEmpty) 'types': filters.types.join(','),
-          if (filters.alarmCodes.isNotEmpty)
-            'alarmCodes': filters.alarmCodes.join(','),
-          if (statuses.isEmpty &&
-              filters.status.isNotEmpty &&
-              filters.status != 'active')
-            'status': filters.status,
-          if (filters.severity.isNotEmpty) 'severity': filters.severity,
-          if (filters.type.isNotEmpty) 'type': filters.type,
-          if (filters.alarmCode.isNotEmpty) 'alarmCode': filters.alarmCode,
-          if (filters.deviceTypes.isNotEmpty)
-            'deviceTypes': filters.deviceTypes.join(','),
-          if (api.workBusinessEnabled && filters.taskId.isNotEmpty)
-            'taskId': filters.taskId,
-          if (filters.personId.isNotEmpty) 'personId': filters.personId,
-          if (filters.claimantUserId.isNotEmpty)
-            'claimantUserId': filters.claimantUserId,
-          if (filters.escalated) 'escalated': 'true',
-        },
+      final response = jsonMap(
+        await api.get(
+          '/api/v1/events',
+          query: {
+            'current': current,
+            'size': size,
+            if (api.usesSharedBackend &&
+                filters.alarmCode.isEmpty &&
+                filters.alarmLabel.isNotEmpty)
+              'alarmName': filters.alarmLabel,
+            if (statuses.isNotEmpty) 'statuses': statuses.join(','),
+            if (filters.types.isNotEmpty) 'types': filters.types.join(','),
+            if (filters.alarmCodes.isNotEmpty)
+              'alarmCodes': filters.alarmCodes.join(','),
+            if (statuses.isEmpty &&
+                filters.status.isNotEmpty &&
+                filters.status != 'active')
+              'status': filters.status,
+            if (filters.severity.isNotEmpty) 'severity': filters.severity,
+            if (filters.type.isNotEmpty) 'type': filters.type,
+            if (filters.alarmCode.isNotEmpty) 'alarmCode': filters.alarmCode,
+            if (filters.deviceTypes.isNotEmpty)
+              'deviceTypes': filters.deviceTypes.join(','),
+            if (api.workBusinessEnabled && filters.taskId.isNotEmpty)
+              'taskId': filters.taskId,
+            if (filters.personId.isNotEmpty) 'personId': filters.personId,
+            if (filters.claimantUserId.isNotEmpty)
+              'claimantUserId': filters.claimantUserId,
+            if (filters.escalated) 'escalated': 'true',
+          },
+        ),
       );
+      final page = WearPage.fromJson(response);
       return EventPageData(
+        alarmTypes: (response['alarmTypes'] as List? ?? [])
+            .whereType<String>()
+            .toList(),
         records: page.records.map(WearEvent.fromJson).toList(),
         total: page.total,
         current: page.current,

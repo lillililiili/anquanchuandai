@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../core.dart';
 import '../scroll_to_top.dart';
+import 'alarm_presentation.dart';
 import 'event_controller.dart';
 import 'event_models.dart';
 import 'event_repository.dart';
@@ -440,7 +441,7 @@ class _EventsPageState extends State<EventsPage> {
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       child: WearEmpty(
                         title: '暂无事件',
-                        detail: '可调整事件级别、处理状态或下拉刷新。',
+                        detail: '可调整筛选条件或下拉刷新。',
                         onRetry: controller.reload,
                       ),
                     )
@@ -507,13 +508,21 @@ class _EventsPageState extends State<EventsPage> {
   Widget _resultHeader(EventController controller) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const Text(
-        '事件列表',
-        style: TextStyle(
-          fontSize: 18,
-          fontWeight: FontWeight.w800,
-          color: WearColors.ink,
-        ),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const Text(
+            '事件列表',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: WearColors.ink,
+            ),
+          ),
+          if (controller.alarmTypes.isNotEmpty ||
+              controller.filters.alarmLabel.isNotEmpty)
+            Flexible(child: _alarmTypePicker(controller)),
+        ],
       ),
       const SizedBox(height: 4),
       Text(
@@ -522,6 +531,58 @@ class _EventsPageState extends State<EventsPage> {
       ),
     ],
   );
+
+  Widget _alarmTypePicker(EventController controller) {
+    final selected = controller.filters.alarmLabel;
+    final scope = _scopeKey;
+    return PopupMenuButton<String>(
+      key: const ValueKey('event-alarm-type'),
+      tooltip: '报警类型',
+      position: PopupMenuPosition.under,
+      initialValue: selected,
+      enabled: !controller.writing,
+      onSelected: (label) {
+        if (!mounted ||
+            _scopeKey != scope ||
+            !identical(controller, _controller) ||
+            controller.writing ||
+            label == controller.filters.alarmLabel) {
+          return;
+        }
+        unawaited(
+          controller.setFilters(controller.filters.copyWith(alarmLabel: label)),
+        );
+      },
+      itemBuilder: (_) => [
+        for (final label in ['', ...controller.alarmTypes])
+          CheckedPopupMenuItem(
+            value: label,
+            checked: label == selected,
+            child: Text(label.isEmpty ? '全部类型' : label),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.only(left: 8, top: 9, bottom: 9),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                selected.isEmpty ? '全部类型' : selected,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: WearColors.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const Icon(Icons.expand_more, color: WearColors.primary, size: 20),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _eventRow(EventController controller, WearEvent event) => Padding(
     padding: const EdgeInsets.only(bottom: 10),
@@ -651,16 +712,11 @@ class _EventsPageState extends State<EventsPage> {
                         ),
                         if (event.escalated)
                           WearBadge(text: '已升级', color: _eventColor(event)),
-                        if (event.repeatCount > 0)
-                          WearBadge(
-                            text: '重复 ${event.repeatCount} 次',
-                            color: _eventColor(event),
-                          ),
                       ],
                     ),
                     const SizedBox(height: 7),
                     Text(
-                      formatTime(event.occurredAt),
+                      alarmTimeLabel(event.occurredAt),
                       style: const TextStyle(
                         fontSize: 12,
                         color: WearColors.muted,
@@ -736,7 +792,11 @@ class _EventsPageState extends State<EventsPage> {
           '设备',
           '${_known(event.sn)} · ID ${_known(event.deviceId)}',
         ),
-        _line(Icons.schedule_outlined, '发生时间', formatTime(event.occurredAt)),
+        _line(
+          Icons.schedule_outlined,
+          '发生时间',
+          alarmTimeLabel(event.occurredAt),
+        ),
         if (event.alarmCode.isNotEmpty)
           _line(Icons.info_outline, '告警编码', event.alarmCode),
         if (_session!.workBusinessEnabled && event.sourceEventId.isNotEmpty)
